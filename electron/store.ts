@@ -265,7 +265,18 @@ export class StudioStore {
         const sharedSkillsDir = parsed.preferences?.sharedSkillsDir;
         const telegram = parsed.preferences?.telegram;
         const preferences: StudioPreferences = {
-          ...(telegram && typeof telegram.enabled === 'boolean' ? { telegram } : {}),
+          ...(telegram && typeof telegram.enabled === 'boolean' ? {
+            telegram: {
+              enabled: telegram.enabled,
+              botToken: telegram.botToken,
+              activeSceneId: telegram.activeSceneId,
+              // Legacy allowedChatId was assigned without verifying a pairing code.
+              ...(telegram.pairedChatId ? {
+                pairedChatId: telegram.pairedChatId,
+                boundUserLabel: telegram.boundUserLabel,
+              } : {}),
+            },
+          } : {}),
           skin,
           edgySkinUnlocked,
           ...(typeof sharedSkillsDir === 'string' && sharedSkillsDir.trim()

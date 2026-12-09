@@ -37,6 +37,7 @@ function TelegramSettings({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
   const enabled = enabledDraft ?? status?.enabled ?? false;
+  const pairingCommand = status?.pairingCode ? `/pair ${status.pairingCode}` : undefined;
 
   useEffect(() => {
     if (saving) return;
@@ -69,7 +70,7 @@ function TelegramSettings({
         setShowToken(false);
       }
     } catch {
-      setFeedback('保存失败，请重试。');
+      setFeedback(payload.generatePairingCode ? '生成配对码失败，请确认 Bot 已连接后重试。' : '保存失败，请重试。');
     } finally {
       setSaving(false);
     }
@@ -126,9 +127,34 @@ function TelegramSettings({
               onClick={() => void save({ clearBinding: true })}>解除绑定</button>
           </>
         ) : (
-          <p>开启后在纸飞机给机器人发任意一条消息即可自动绑定，之后只认你一个人。</p>
+          <>
+            <span>尚未配对</span>
+            <button type="button" className={buttonClass} disabled={saving || !status?.connected}
+              onClick={() => void save({ generatePairingCode: true })}>
+              {pairingCommand ? '重新生成配对码' : '生成配对码'}
+            </button>
+          </>
         )}
       </div>
+      {pairingCommand && (
+        <div className="space-y-2 text-xs text-zinc-200">
+          <p>在 Telegram 私聊 @{status?.botUsername} 发送这条命令。配对码生成后 5 分钟内有效，只能使用一次。</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="select-all">{pairingCommand}</code>
+            <button type="button" className={buttonClass} disabled={saving}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(pairingCommand);
+                  setFeedback('已复制配对命令。');
+                } catch {
+                  setFeedback('复制失败，请手动选中并复制配对命令。');
+                }
+              }}>
+              复制配对命令
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
         <span>远程场次 {status?.activeSceneTitle || '尚未选择'}</span>
         {activeSceneId && activeSceneId !== status?.activeSceneId && (

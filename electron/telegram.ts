@@ -55,6 +55,8 @@ interface PendingReport {
 }
 
 const API_ORIGIN = 'https://api.telegram.org';
+const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+const PAIRING_INSTRUCTIONS = '请在 BochiraStudio 桌面设置里生成配对码，再在这里发送 /pair 配对码。';
 const REPORT_ERROR = 'Telegram 汇报发送失败，稍后重试。';
 const PHOTO_MIME_TYPES = new Map([
   ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png'], ['.webp', 'image/webp'],
@@ -101,6 +103,7 @@ export class TelegramBridge {
   private botUsername?: string;
   private lastError?: string;
   private offset?: number;
+  private pairing?: { code: string; expiresAt: number };
   private readonly reports = new Map<string, PendingReport>();
 
   constructor(private readonly options: TelegramBridgeOptions) {
@@ -112,14 +115,15 @@ export class TelegramBridge {
   }
 
   getStatus(): TelegramBridgeStatus {
-    const { enabled, allowedChatId, boundUserLabel, activeSceneId } = this.store.getTelegramConfig();
+    const { enabled, pairedChatId, boundUserLabel, activeSceneId } = this.store.getTelegramConfig();
     const scene = this.findActiveScene(activeSceneId);
     return {
       enabled,
       connected: this.connected,
       botUsername: this.botUsername,
-      allowedChatId,
+      allowedChatId: pairedChatId,
       boundUserLabel,
+      pairingCode: this.getPairingCode(),
       activeSceneId: scene?.id,
       activeSceneTitle: scene?.title,
       lastError: this.lastError,
@@ -128,18 +132,29 @@ export class TelegramBridge {
 
   async saveConfig(payload: TelegramSaveConfigPayload): Promise<TelegramBridgeStatus> {
     const config = this.store.getTelegramConfig();
+    if (payload.generatePairingCode === true) {
+      if (!config.enabled || !this.connected || config.pairedChatId) {
+        throw new Error('请连接尚未配对的 Bot，再生成配对码。');
+      }
+      this.pairing = {
+        code: crypto.randomBytes(8).toString('hex'),
+        expiresAt: Date.now() + PAIRING_CODE_TTL_MS,
+      };
+      return this.getStatus();
+    }
+
     const next = { ...config };
     if (typeof payload.enabled === 'boolean') next.enabled = payload.enabled;
     if (typeof payload.botToken === 'string') next.botToken = payload.botToken.trim() || undefined;
     if (typeof payload.activeSceneId === 'string' && this.store.getScene(payload.activeSceneId)) {
       next.activeSceneId = payload.activeSceneId;
     }
-    if (payload.clearBinding === true) {
-      delete next.allowedChatId;
+    const tokenChanged = config.botToken !== next.botToken;
+    if (tokenChanged || payload.clearBinding === true) {
+      delete next.pairedChatId;
       delete next.boundUserLabel;
     }
     this.store.setTelegramConfig(next);
-    const tokenChanged = config.botToken !== next.botToken;
     if (tokenChanged) this.offset = undefined;
     if (tokenChanged || payload.clearBinding === true) this.reports.clear();
     if (tokenChanged || config.enabled !== next.enabled || payload.clearBinding === true || !this.connected) {
@@ -177,6 +192,12 @@ export class TelegramBridge {
     this.connected = false;
     this.botUsername = undefined;
     this.lastError = undefined;
+    this.pairing = undefined;
+  }
+
+  private getPairingCode(): string | undefined {
+    if (this.pairing && this.pairing.expiresAt <= Date.now()) this.pairing = undefined;
+    return this.pairing?.code;
   }
 
   private async connect(connection: Connection): Promise<void> {
@@ -221,9 +242,9 @@ export class TelegramBridge {
           try {
             await this.handleMessage(connection, update.message);
           } catch {
-            const { allowedChatId } = this.store.getTelegramConfig();
-            if (!signal.aborted && allowedChatId === String(update.message.chat.id)) {
-              await this.sendText(connection, allowedChatId, '处理这条消息失败，请稍后重试。').catch(() => {});
+            const { pairedChatId } = this.store.getTelegramConfig();
+            if (!signal.aborted && pairedChatId === String(update.message.chat.id)) {
+              await this.sendText(connection, pairedChatId, '处理这条消息失败，请稍后重试。').catch(() => {});
             }
           }
           signal.throwIfAborted();
@@ -284,26 +305,43 @@ export class TelegramBridge {
 
   private async handleMessage(connection: Connection, message: TelegramMessage): Promise<void> {
     if (message.chat.type !== 'private') return;
+    connection.controller.signal.throwIfAborted();
     const chatId = String(message.chat.id);
     const config = this.store.getTelegramConfig();
-    if (config.allowedChatId && config.allowedChatId !== chatId) return;
+    if (!config.enabled || (config.pairedChatId && config.pairedChatId !== chatId)) return;
     const reply = (text: string) => this.sendText(connection, chatId, text);
-    if (!config.allowedChatId) {
+    const command = message.text?.trim().match(/^\/([a-z]+)(?:@([\w]+))?(?:\s+([\s\S]*))?$/i);
+    if (command?.[2] && command[2].toLowerCase() !== this.botUsername?.toLowerCase()) return;
+    const name = command?.[1].toLowerCase();
+    const argument = command?.[3]?.trim() ?? '';
+    if (name === 'pair') {
+      if (config.pairedChatId) {
+        await reply('此账号已绑定。');
+        return;
+      }
+      const code = this.getPairingCode();
+      if (!code || !/^[0-9a-f]{16}$/i.test(argument) ||
+          !crypto.timingSafeEqual(Buffer.from(code, 'hex'), Buffer.from(argument, 'hex'))) {
+        await reply(`配对码无效或已过期。${PAIRING_INSTRUCTIONS}`);
+        return;
+      }
       const user = message.from ?? message.chat;
       const label = user.username ? `@${user.username}` : [user.first_name, user.last_name].filter(Boolean).join(' ');
-      this.store.setTelegramConfig({ ...config, allowedChatId: chatId, boundUserLabel: label || chatId });
-      await reply(BINDING_REPLY).catch(() => {});
+      this.store.setTelegramConfig({ ...config, pairedChatId: chatId, boundUserLabel: label || chatId });
+      this.pairing = undefined;
+      await reply(BINDING_REPLY);
+      return;
     }
-    connection.controller.signal.throwIfAborted();
-
-    const content = (message.text ?? message.caption ?? '').trim();
-    const command = message.text?.trim().match(/^\/([a-z]+)(?:@([\w]+))?(?:\s+([\s\S]*))?$/i);
-    if (command) {
-      if (command[2] && command[2].toLowerCase() !== this.botUsername?.toLowerCase()) return;
-      await reply(this.handleCommand(command[1].toLowerCase(), command[3]?.trim() ?? ''));
+    if (!config.pairedChatId) {
+      if (name === 'start' || name === 'help') await reply(PAIRING_INSTRUCTIONS);
+      return;
+    }
+    if (name) {
+      await reply(this.handleCommand(name, argument));
       return;
     }
 
+    const content = (message.text ?? message.caption ?? '').trim();
     const photo = message.photo?.slice().sort((a, b) => b.width * b.height - a.width * a.height)[0];
     if (!content && !photo) {
       await reply('请发送文字或图片，发 /help 查看指令。');
@@ -397,7 +435,7 @@ export class TelegramBridge {
     if (!connection || !this.connected) return;
     for (const report of this.reports.values()) {
       if (report.sceneId !== sceneId || report.sending) continue;
-      if (report.chatId !== this.store.getTelegramConfig().allowedChatId) {
+      if (report.chatId !== this.store.getTelegramConfig().pairedChatId) {
         this.reports.delete(report.userMessageId);
         continue;
       }

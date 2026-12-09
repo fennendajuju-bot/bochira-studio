@@ -93,47 +93,116 @@ function fixture(t) {
     assert.equal(polls.at(-1).body.offset, updateId + 1);
   }
 
-  return { bridge, store, dir, sent, polls, receive, busy, dispatched, stopped, created, requestedPhotos, photoBytes };
+  async function pair() {
+    const { pairingCode } = await bridge.saveConfig({ generatePairingCode: true });
+    await receive({ text: `/pair ${pairingCode}` });
+    assert.equal(bridge.getStatus().allowedChatId, '101');
+  }
+
+  return { bridge, store, dir, sent, polls, receive, pair, busy, dispatched, stopped, created, requestedPhotos, photoBytes };
 }
 
-test('Telegram binds the first private chat, persists the binding, and ignores other chats', async (t) => {
-  const { bridge, store, dir, sent, polls, receive, dispatched } = fixture(t);
+test('Telegram requires a live one-time code before authorizing commands or dispatch', async (t) => {
+  const { bridge, store, dir, sent, polls, receive, dispatched, created, stopped, requestedPhotos } = fixture(t);
+  await assert.rejects(bridge.saveConfig({ generatePairingCode: true }), /尚未配对/);
   await bridge.start();
   assert.equal(bridge.getStatus().botUsername, 'studio_test_bot');
   assert.equal(bridge.getStatus().connected, true);
-  await receive({ text: '/start' }, { id: -100, type: 'group' });
-  assert.equal(store.getTelegramConfig().allowedChatId, undefined);
-  assert.equal(sent.length, 0);
 
-  await receive({ text: '/start', from: { username: 'owner', first_name: 'Owner' } });
+  const stranger = { id: 202, type: 'private' };
+  await receive({ text: '/start' }, stranger);
+  assert.match(sent.at(-1).text, /桌面设置里生成配对码/);
+  await receive({ text: '/new' }, stranger);
+  await receive({ text: '/status' }, stranger);
+  await receive({ text: '/stop' }, stranger);
+  await receive({ text: '陌生人尝试派活' }, stranger);
+  await receive({ photo: [{ file_id: 'photo', width: 1, height: 1 }] }, stranger);
+  assert.equal(sent.length, 1);
+  assert.equal(bridge.getStatus().allowedChatId, undefined);
+  assert.equal(dispatched.length + created.length + stopped.length + requestedPhotos.length, 0);
+
+  const { pairingCode: superseded } = await bridge.saveConfig({ generatePairingCode: true });
+  const { pairingCode: expired } = await bridge.saveConfig({ generatePairingCode: true });
+  await receive({ text: `/pair ${superseded}` }, stranger);
+  assert.match(sent.at(-1).text, /配对码无效或已过期/);
+  const afterExpiry = Date.now() + 301_000;
+  const clock = t.mock.method(Date, 'now', () => afterExpiry);
+  try {
+    await receive({ text: `/pair ${expired}` }, stranger);
+    assert.match(sent.at(-1).text, /配对码无效或已过期/);
+    assert.equal(bridge.getStatus().pairingCode, undefined);
+  } finally {
+    clock.mock.restore();
+  }
+
+  const { pairingCode } = await bridge.saveConfig({ generatePairingCode: true });
+  assert.match(pairingCode, /^[0-9a-f]{16}$/);
+  assert.ok(!fs.readFileSync(path.join(dir, 'bochira-studio-data.json'), 'utf8').includes(pairingCode));
+  const beforeInvalidTarget = sent.length;
+  await receive({ text: `/pair ${pairingCode}` }, { id: -100, type: 'group' });
+  await receive({ text: `/pair@another_bot ${pairingCode}` }, stranger);
+  assert.equal(sent.length, beforeInvalidTarget);
+  assert.equal(bridge.getStatus().allowedChatId, undefined);
+
+  await receive({ text: `/pair ${pairingCode}`, from: { username: 'owner', first_name: 'Owner' } });
   assert.equal(bridge.getStatus().boundUserLabel, '@owner');
-  assert.match(sent[0].text, /已绑定为你的专属/);
-  assert.match(sent[1].text, /\/help|\/projects/);
-  assert.equal(new StudioStore(dir).getTelegramConfig().allowedChatId, '101');
+  assert.equal(bridge.getStatus().pairingCode, undefined);
+  assert.match(sent.at(-1).text, /已绑定为你的专属/);
+  assert.ok(sent.every(({ text }) => !text.includes(pairingCode)));
+  assert.equal(new StudioStore(dir).getTelegramConfig().pairedChatId, '101');
   assert.equal(store.getPreferences().telegram.botToken, undefined);
   store.updatePreferences({ defaultWorkspacePath: dir });
   store.setSkin('standard');
   assert.equal(new StudioStore(dir).getTelegramConfig().botToken, token);
   assert.equal(Object.hasOwn(bridge.getStatus(), 'botToken'), false);
 
-  await receive({ text: '陌生人尝试派活' }, { id: 202, type: 'private' });
-  assert.equal(sent.length, 2);
+  const afterBinding = sent.length;
+  await receive({ text: '陌生人尝试派活' }, stranger);
+  assert.equal(sent.length, afterBinding);
   assert.equal(dispatched.length, 0);
+  await assert.rejects(bridge.saveConfig({ generatePairingCode: true }), /尚未配对/);
   const oldPoll = polls.at(-1);
   assert.equal((await bridge.saveConfig({ clearBinding: true })).allowedChatId, undefined);
   assert.equal(oldPoll.signal.aborted, true);
   assert.equal(polls.at(-1).body.offset, oldPoll.body.offset);
-  await receive({ text: '/help', from: { first_name: '新用户' } }, { id: 202, type: 'private' });
-  assert.equal(bridge.getStatus().allowedChatId, '202');
-  assert.equal(bridge.getStatus().boundUserLabel, '新用户');
+  await receive({ text: `/pair ${pairingCode}` }, stranger);
+  assert.equal(bridge.getStatus().allowedChatId, undefined);
+  assert.match(sent.at(-1).text, /配对码无效或已过期/);
   bridge.stop();
   assert.equal(polls.at(-1).signal.aborted, true);
 });
 
-test('Telegram saves the largest photo, dispatches, and reports only the anchored conversation after idle', async (t) => {
-  const { bridge, store, dir, sent, receive, busy, dispatched, requestedPhotos, photoBytes } = fixture(t);
+test('Telegram discards legacy automatic bindings while retaining the Bot token and scene', async (t) => {
+  const { store, dir } = fixture(t);
+  const file = path.join(dir, 'bochira-studio-data.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const activeSceneId = store.listScenes()[0].id;
+  Object.assign(data.preferences.telegram, { allowedChatId: '101', boundUserLabel: '@old', activeSceneId });
+  fs.writeFileSync(file, JSON.stringify(data));
+
+  const reopened = new StudioStore(dir);
+  assert.deepEqual(reopened.getTelegramConfig(), { enabled: true, botToken: token, activeSceneId });
+});
+
+test('Telegram invalidates pairing codes on restart and requires pairing after changing the Bot token', async (t) => {
+  const { bridge, receive, sent, pair, dispatched } = fixture(t);
   await bridge.start();
-  await receive({ text: '/start' });
+  const { pairingCode } = await bridge.saveConfig({ generatePairingCode: true });
+  bridge.stop();
+  await bridge.start();
+  await receive({ text: `/pair ${pairingCode}` });
+  assert.match(sent.at(-1).text, /配对码无效或已过期/);
+  await pair();
+  const next = await bridge.saveConfig({ botToken: '12345:another-fake-token' });
+  assert.equal(next.allowedChatId, undefined);
+  await receive({ text: '旧账号发来的任务' });
+  assert.equal(dispatched.length, 0);
+});
+
+test('Telegram saves the largest photo, dispatches, and reports only the anchored conversation after idle', async (t) => {
+  const { bridge, store, dir, sent, receive, pair, busy, dispatched, requestedPhotos, photoBytes } = fixture(t);
+  await bridge.start();
+  await pair();
   await receive({ caption: '核对图片', photo: [
     { file_id: 'small', width: 10, height: 10 },
     { file_id: 'large', width: 80, height: 40 },
@@ -178,10 +247,11 @@ test('Telegram saves the largest photo, dispatches, and reports only the anchore
 });
 
 test('Telegram project commands create, switch, monitor, and stop scenes', async (t) => {
-  const { bridge, store, dir, sent, receive, created, stopped, dispatched } = fixture(t);
+  const { bridge, store, dir, sent, receive, pair, created, stopped, dispatched } = fixture(t);
   const project = store.createProject({ name: '项目 甲', workspacePath: dir });
   const other = store.createProject({ name: '项目 乙' });
   await bridge.start();
+  await pair();
   await receive({ text: '/new 项目 甲' });
   const [scene] = created;
   assert.equal(scene.title, '新对话');

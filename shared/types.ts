@@ -251,7 +251,7 @@ export interface EgoBrowserStatus {
 export interface TelegramBridgeConfig {
   enabled: boolean;
   botToken?: string;
-  allowedChatId?: string;
+  pairedChatId?: string;
   boundUserLabel?: string;
   activeSceneId?: string;
 }
@@ -262,6 +262,7 @@ export interface TelegramBridgeStatus {
   botUsername?: string;
   allowedChatId?: string;
   boundUserLabel?: string;
+  pairingCode?: string;
   activeSceneId?: string;
   activeSceneTitle?: string;
   lastError?: string;
@@ -271,6 +272,7 @@ export interface TelegramSaveConfigPayload {
   enabled?: boolean;
   botToken?: string;
   clearBinding?: boolean;
+  generatePairingCode?: boolean;
   activeSceneId?: string;
 }
 

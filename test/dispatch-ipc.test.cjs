@@ -853,7 +853,17 @@ test('desktop IPC dispatch with fake CLI subprocesses', async (t) => {
     });
     assert.equal(status.connected, true);
     const start = children.length;
-    deliverUpdate({ update_id: 1, message: { chat: { id: 42, type: 'private' }, text: '从手机发出的指令' } });
+    const chat = { id: 42, type: 'private' };
+    deliverUpdate({ update_id: 1, message: { chat, text: '未配对时发出的指令' } });
+    await tick();
+    assert.equal(children.length, start);
+    assert.equal(invoke('telegram:get-status').allowedChatId, undefined);
+    const { pairingCode } = await invoke('telegram:save-config', { generatePairingCode: true });
+    deliverUpdate({ update_id: 2, message: { chat, text: `/pair ${pairingCode}` } });
+    await tick();
+    assert.equal(children.length, start);
+    assert.equal(invoke('telegram:get-status').allowedChatId, '42');
+    deliverUpdate({ update_id: 3, message: { chat, text: '从手机发出的指令' } });
     await tick();
     assert.equal(get(scene.id).messages.at(-1).roleId, 'director');
     assert.ok(events.some((event) => event.type === 'message-created' && event.message.content === '从手机发出的指令'));
