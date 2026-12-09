@@ -1,0 +1,316 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0a0a0b;
+    color: #f4f4f5;
+    overflow: hidden;
+  }
+
+  ::selection {
+    background-color: #ffffff;
+    color: #0a0a0b;
+  }
+}
+
+/* Monochrome comic-book dark mode utilities */
+.comic-card {
+  background-color: #121214;
+  border: 1.5px solid #2e2e32;
+}
+
+.comic-card-active {
+  background-color: #16161a;
+  border: 2px solid #f4f4f5;
+  box-shadow: 3px 3px 0px #ffffff;
+}
+
+.comic-shadow {
+  box-shadow: 3px 3px 0px #ffffff;
+}
+
+.comic-shadow-sm {
+  box-shadow: 2px 2px 0px #ffffff;
+}
+
+.comic-shadow-muted {
+  box-shadow: 2px 2px 0px #3f3f46;
+}
+
+.comic-btn-primary {
+  background-color: #ffffff;
+  color: #0a0a0b;
+  border: 2px solid #ffffff;
+  box-shadow: 2px 2px 0px #71717a;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.12s ease;
+}
+
+.comic-btn-primary:hover:not(:disabled) {
+  background-color: #f4f4f5;
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0px #a1a1aa;
+}
+
+.comic-btn-primary:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0px #71717a;
+}
+
+.comic-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.comic-btn-outline {
+  background-color: #121214;
+  color: #f4f4f5;
+  border: 1.5px solid #3f3f46;
+  transition: border-color 0.12s ease, background-color 0.12s ease, transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.comic-btn-outline:hover:not(:disabled) {
+  border-color: #f4f4f5;
+  background-color: #1c1c20;
+  box-shadow: 2px 2px 0px #f4f4f5;
+  transform: translate(-1px, -1px);
+}
+
+.comic-btn-outline:active:not(:disabled) {
+  transform: translate(0px, 0px);
+  box-shadow: none;
+}
+
+/* Subtle dot-grid background for main chat stage */
+.comic-dot-bg {
+  background-color: #0a0a0b;
+  background-image: radial-gradient(#232328 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.stage-blackboard-bg {
+  background-color: #0a0a0b;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.sidebar-blackboard-bg {
+  background-color: #0e0e10;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+/* Dark-mode Rorschach symmetrical inkblot stage background (black-dominant, low-glare) */
+.comic-rorschach-bg {
+  background-color: #0a0a0b;
+  background-image:
+    radial-gradient(ellipse at 50% 48%, rgba(255, 255, 255, 0.045) 0%, rgba(10, 10, 11, 0) 64%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 900' preserveAspectRatio='xMidYMid slice'%3E%3Cdefs%3E%3Cfilter id='ink' x='-15%25' y='-15%25' width='130%25' height='130%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.018' numOctaves='4' seed='7' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='38' xChannelSelector='R' yChannelSelector='G'/%3E%3C/filter%3E%3Cg id='half'%3E%3Cpath d='M588 125 C548 135 520 175 505 225 C465 200 412 205 375 245 C340 282 365 335 412 355 C355 375 305 422 315 485 C325 548 395 568 452 548 C425 595 395 655 430 715 C462 768 532 758 565 705 C578 682 586 650 592 618 C595 540 594 250 588 125 Z' fill='%23ffffff' fill-opacity='0.055'/%3E%3Cpath d='M592 215 C552 242 518 288 475 302 C432 316 408 362 435 405 C462 448 518 455 542 498 C515 535 482 590 508 640 C534 688 576 660 594 610 Z' fill='%23000000' fill-opacity='0.48'/%3E%3Ccircle cx='348' cy='218' r='16' fill='%23ffffff' fill-opacity='0.045'/%3E%3Ccircle cx='286' cy='410' r='11' fill='%23ffffff' fill-opacity='0.04'/%3E%3Ccircle cx='372' cy='625' r='14' fill='%23ffffff' fill-opacity='0.045'/%3E%3Ccircle cx='485' cy='148' r='9' fill='%23ffffff' fill-opacity='0.04'/%3E%3C/g%3E%3C/defs%3E%3Cg filter='url(%23ink)'%3E%3Cuse href='%23half'/%3E%3Cg transform='translate(1200,0) scale(-1,1)'%3E%3Cuse href='%23half'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+}
+
+/* Dark-mode hand-drawn cross-hatching sketch background (black-dominant, corner ink density) */
+.comic-hatch-bg {
+  background-color: #0a0a0b;
+  background-image:
+    radial-gradient(ellipse at 50% 48%, rgba(10, 10, 11, 0.88) 0%, rgba(10, 10, 11, 0.42) 62%, rgba(10, 10, 11, 0.08) 100%),
+    repeating-linear-gradient(
+      -42deg,
+      rgba(255, 255, 255, 0.055) 0px,
+      rgba(255, 255, 255, 0.055) 1px,
+      transparent 1px,
+      transparent 9px
+    ),
+    repeating-linear-gradient(
+      48deg,
+      rgba(255, 255, 255, 0.032) 0px,
+      rgba(255, 255, 255, 0.032) 1px,
+      transparent 1px,
+      transparent 14px
+    ),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 900' preserveAspectRatio='none'%3E%3Cg stroke='%23ffffff' stroke-opacity='0.075' stroke-width='1.15' stroke-linecap='round'%3E%3Cpath d='M-20 110 L140 -10 M-20 145 L185 -10 M-20 182 L228 -10 M-10 220 L268 -10 M10 245 L295 15 M35 270 L245 105'/%3E%3Cpath d='M940 -10 L1220 170 M985 -10 L1220 142 M1035 -10 L1220 112 M1080 -10 L1220 82 M905 18 L1190 215'/%3E%3Cpath d='M-20 715 L265 920 M-20 752 L215 920 M-20 790 L165 920 M20 695 L325 915 M85 730 L360 920'/%3E%3Cpath d='M905 920 L1220 685 M955 920 L1220 722 M1005 920 L1220 760 M1055 920 L1220 798 M860 915 L1175 665'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: no-repeat, repeat, repeat, no-repeat;
+  background-position: center center;
+  background-size: cover, auto, auto, cover;
+}
+
+/* Monochrome thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2e2e32;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+/* Markdown content styling */
+.bochira-md {
+  color: #e4e4e7;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.bochira-md > *:first-child {
+  margin-top: 0;
+}
+
+.bochira-md > *:last-child {
+  margin-bottom: 0;
+}
+
+.bochira-md h1,
+.bochira-md h2,
+.bochira-md h3,
+.bochira-md h4 {
+  color: #ffffff;
+  font-weight: 700;
+  margin-top: 1em;
+  margin-bottom: 0.45em;
+  line-height: 1.35;
+}
+
+.bochira-md h1 {
+  font-size: 1.15rem;
+  border-bottom: 1.5px solid #2e2e32;
+  padding-bottom: 0.25rem;
+}
+
+.bochira-md h2 {
+  font-size: 1.02rem;
+}
+
+.bochira-md h3 {
+  font-size: 0.94rem;
+}
+
+.bochira-md p {
+  margin: 0.55em 0;
+}
+
+.bochira-md ul,
+.bochira-md ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+
+.bochira-md ul {
+  list-style-type: disc;
+}
+
+.bochira-md ol {
+  list-style-type: decimal;
+}
+
+.bochira-md li {
+  margin: 0.25em 0;
+}
+
+.bochira-md blockquote {
+  margin: 0.7em 0;
+  padding: 0.45em 0.85em;
+  border-left: 3px solid #f4f4f5;
+  background-color: #18181b;
+  color: #d4d4d8;
+}
+
+.bochira-md code {
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82em;
+  background-color: #1f1f23;
+  color: #ffffff;
+  border: 1px solid #323238;
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+.bochira-md pre {
+  margin: 0.7em 0;
+  padding: 0.85rem 1rem;
+  background-color: #09090b;
+  border: 1.5px solid #323238;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.bochira-md pre code {
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  color: #f4f4f5;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.bochira-md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.82rem;
+}
+
+.bochira-md th,
+.bochira-md td {
+  border: 1px solid #323238;
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.bochira-md th {
+  background-color: #1c1c20;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.bochira-md hr {
+  border: none;
+  border-top: 1px dashed #3f3f46;
+  margin: 0.9em 0;
+}
+
+.bochira-md a {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@keyframes comic-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.animate-comic-pulse {
+  animation: comic-pulse 1.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}

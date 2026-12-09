@@ -1,0 +1,241 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setImmediate: tick } = require('node:timers/promises');
+const { test } = require('node:test');
+const { StudioStore } = require('../dist-electron/electron/store');
+const { TelegramBridge } = require('../dist-electron/electron/telegram');
+
+const token = '12345:fake-test-token';
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bochira-telegram-test-'));
+  const store = new StudioStore(dir);
+  store.setTelegramConfig({ enabled: true, botToken: token });
+  const sent = [];
+  const polls = [];
+  const dispatched = [];
+  const stopped = [];
+  const created = [];
+  const requestedPhotos = [];
+  const busy = new Set();
+  const photoBytes = Buffer.from('fake JPEG bytes');
+  const ok = (result) => Response.json({ ok: true, result });
+  let updateId = 0;
+  const bridge = new TelegramBridge({
+    store,
+    fetchImpl: async (url, options) => {
+      const method = new URL(url).pathname.split('/').at(-1);
+      const body = options.body ? JSON.parse(options.body) : {};
+      if (method === 'getMe') return ok({ username: 'studio_test_bot' });
+      if (method === 'getUpdates') {
+        assert.equal(body.timeout, 25);
+        assert.deepEqual(body.allowed_updates, ['message']);
+        return new Promise((resolve, reject) => {
+          const { signal } = options;
+          const abort = () => reject(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+          polls.push({
+            body, signal,
+            respond(updates) {
+              signal.removeEventListener('abort', abort);
+              resolve(ok(updates));
+            },
+          });
+        });
+      }
+      if (method === 'sendMessage') {
+        sent.push(body);
+        return ok({});
+      }
+      if (method === 'getFile') {
+        requestedPhotos.push(body.file_id);
+        return ok({ file_path: 'photos/test.jpg' });
+      }
+      assert.equal(method, 'test.jpg');
+      return new Response(photoBytes);
+    },
+    sendChatMessage: (payload) => {
+      dispatched.push(payload);
+      assert.match(sent.at(-1).text, /已收到/);
+      const userMessage = {
+        id: `user-${dispatched.length}`,
+        roleId: 'user',
+        content: payload.content,
+        logs: [], status: 'done', timestamp: Date.now(),
+      };
+      store.appendMessage(payload.sceneId, userMessage);
+      busy.add(payload.sceneId);
+      return { userMessage, dispatchedMessageIds: [] };
+    },
+    isSceneIdle: (sceneId) => !busy.has(sceneId),
+    onSceneCreated: (scene) => created.push(scene),
+    stopScene: (sceneId) => {
+      stopped.push(sceneId);
+      return busy.delete(sceneId);
+    },
+  });
+  t.after(() => {
+    bridge.stop();
+    store.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function receive(message, chat = { id: 101, type: 'private' }) {
+    const poll = polls.at(-1);
+    assert.ok(poll);
+    poll.respond([{ update_id: ++updateId, message: { chat, ...message } }]);
+    for (let i = 0; i < 100 && polls.at(-1) === poll; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.notEqual(polls.at(-1), poll, 'the next poll begins after handling the update');
+    assert.equal(polls.at(-1).body.offset, updateId + 1);
+  }
+
+  return { bridge, store, dir, sent, polls, receive, busy, dispatched, stopped, created, requestedPhotos, photoBytes };
+}
+
+test('Telegram binds the first private chat, persists the binding, and ignores other chats', async (t) => {
+  const { bridge, store, dir, sent, polls, receive, dispatched } = fixture(t);
+  await bridge.start();
+  assert.equal(bridge.getStatus().botUsername, 'studio_test_bot');
+  assert.equal(bridge.getStatus().connected, true);
+  await receive({ text: '/start' }, { id: -100, type: 'group' });
+  assert.equal(store.getTelegramConfig().allowedChatId, undefined);
+  assert.equal(sent.length, 0);
+
+  await receive({ text: '/start', from: { username: 'owner', first_name: 'Owner' } });
+  assert.equal(bridge.getStatus().boundUserLabel, '@owner');
+  assert.match(sent[0].text, /已绑定为你的专属/);
+  assert.match(sent[1].text, /\/help|\/projects/);
+  assert.equal(new StudioStore(dir).getTelegramConfig().allowedChatId, '101');
+  assert.equal(store.getPreferences().telegram.botToken, undefined);
+  store.updatePreferences({ defaultWorkspacePath: dir });
+  store.setSkin('standard');
+  assert.equal(new StudioStore(dir).getTelegramConfig().botToken, token);
+  assert.equal(Object.hasOwn(bridge.getStatus(), 'botToken'), false);
+
+  await receive({ text: '陌生人尝试派活' }, { id: 202, type: 'private' });
+  assert.equal(sent.length, 2);
+  assert.equal(dispatched.length, 0);
+  const oldPoll = polls.at(-1);
+  assert.equal((await bridge.saveConfig({ clearBinding: true })).allowedChatId, undefined);
+  assert.equal(oldPoll.signal.aborted, true);
+  assert.equal(polls.at(-1).body.offset, oldPoll.body.offset);
+  await receive({ text: '/help', from: { first_name: '新用户' } }, { id: 202, type: 'private' });
+  assert.equal(bridge.getStatus().allowedChatId, '202');
+  assert.equal(bridge.getStatus().boundUserLabel, '新用户');
+  bridge.stop();
+  assert.equal(polls.at(-1).signal.aborted, true);
+});
+
+test('Telegram saves the largest photo, dispatches, and reports only the anchored conversation after idle', async (t) => {
+  const { bridge, store, dir, sent, receive, busy, dispatched, requestedPhotos, photoBytes } = fixture(t);
+  await bridge.start();
+  await receive({ text: '/start' });
+  await receive({ caption: '核对图片', photo: [
+    { file_id: 'small', width: 10, height: 10 },
+    { file_id: 'large', width: 80, height: 40 },
+  ] });
+
+  const [payload] = dispatched;
+  const { sceneId, content, attachments: [attachment] } = payload;
+  assert.equal(content, '核对图片');
+  assert.deepEqual(requestedPhotos, ['large']);
+  assert.equal(path.dirname(attachment.path), path.join(dir, 'attachments', sceneId));
+  assert.equal(attachment.kind, 'image');
+  assert.deepEqual(fs.readFileSync(attachment.path), photoBytes);
+
+  const addMessage = (id, roleId, content, parentMessageId) => store.appendMessage(sceneId, {
+    id, roleId, content, parentMessageId, logs: [], status: 'done', timestamp: Date.now(),
+  });
+  const longReply = '📌'.repeat(1900) + '长回复结束';
+  addMessage('director-reply', 'director', '请核对图片。', 'user-1');
+  addMessage('empty', 'coder', '   ', 'director-reply');
+  addMessage('desktop-user', 'user', '桌面指令');
+  addMessage('desktop-reply', 'director', '桌面指令的回复', 'desktop-user');
+  addMessage('review', 'inspector', '复核结果', 'director-reply');
+  addMessage('rework', 'coder', longReply, 'review');
+
+  const receiptCount = sent.length;
+  await bridge.notifySceneIdle(sceneId);
+  assert.equal(sent.length, receiptCount);
+  busy.delete(sceneId);
+  await Promise.all([bridge.notifySceneIdle(sceneId), bridge.notifySceneIdle(sceneId)]);
+  const chunks = sent.slice(receiptCount);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every(({ chat_id, text }) => chat_id === '101' && text.length <= 3800 && text.isWellFormed()));
+  const report = chunks.map(({ text }) => text).join('');
+  assert.match(report, /^✅「.+」已完成/);
+  assert.match(report, /请核对图片/);
+  assert.match(report, /复核结果/);
+  assert.ok(report.includes(longReply));
+  assert.equal(report.split('@主力开发').length, 2);
+  assert.doesNotMatch(report, /桌面指令/);
+  await bridge.notifySceneIdle(sceneId);
+  assert.equal(sent.length, receiptCount + chunks.length);
+});
+
+test('Telegram project commands create, switch, monitor, and stop scenes', async (t) => {
+  const { bridge, store, dir, sent, receive, created, stopped, dispatched } = fixture(t);
+  const project = store.createProject({ name: '项目 甲', workspacePath: dir });
+  const other = store.createProject({ name: '项目 乙' });
+  await bridge.start();
+  await receive({ text: '/new 项目 甲' });
+  const [scene] = created;
+  assert.equal(scene.title, '新对话');
+  assert.equal(scene.projectId, project.id);
+  assert.equal(scene.workspacePath, dir);
+  assert.equal(scene.autoDispatch, true);
+  assert.equal(scene.defaultRoleId, 'director');
+  assert.equal(bridge.getStatus().activeSceneId, scene.id);
+  await receive({ text: '/projects' });
+  assert.match(sent.at(-1).text, /项目 甲/);
+  assert.match(sent.at(-1).text, /项目 乙/);
+  assert.match(sent.at(-1).text, /当前场次：.*新对话/);
+
+  const number = store.listProjects().findIndex(({ id }) => id === other.id) + 1;
+  await receive({ text: `/use ${number}` });
+  assert.equal(created[1].projectId, other.id);
+  await receive({ text: '/use 项目 甲' });
+  assert.equal(bridge.getStatus().activeSceneId, scene.id);
+  assert.equal(created.length, 2);
+
+  await receive({ text: '执行任务' });
+  assert.equal(dispatched[0].sceneId, scene.id);
+  store.appendMessage(scene.id, {
+    id: 'running', roleId: 'director', content: '', logs: ['[排队] 等待'], status: 'running',
+    parentMessageId: 'user-1', timestamp: Date.now(),
+  });
+  await receive({ text: '/status' });
+  assert.match(sent.at(-1).text, /@总控导演 · 排队等待中 12%/);
+  await receive({ text: '/stop' });
+  assert.deepEqual(stopped, [scene.id]);
+  assert.match(sent.at(-1).text, /已停止/);
+  await bridge.notifySceneIdle(scene.id);
+  assert.doesNotMatch(sent.at(-1).text, /已完成/);
+
+  await receive({ text: '/new 不存在的项目' });
+  assert.equal(created[2].projectId, undefined);
+  assert.match(sent.at(-1).text, /未分类场次/);
+});
+
+test('Telegram does not expose fetch errors that contain the Bot token', async (t) => {
+  const { store } = fixture(t);
+  const bridge = new TelegramBridge({
+    store,
+    fetchImpl: async (url) => { throw new Error(`request failed: ${url}`); },
+    isSceneIdle: () => true,
+    onSceneCreated: () => assert.fail('unexpected scene'),
+    sendChatMessage: () => assert.fail('unexpected dispatch'),
+    stopScene: () => assert.fail('unexpected stop'),
+  });
+  t.after(() => bridge.stop());
+  await bridge.start();
+  assert.equal(bridge.getStatus().connected, false);
+  assert.match(bridge.getStatus().lastError, /无法连接/);
+  assert.ok(!JSON.stringify(bridge.getStatus()).includes(token));
+  bridge.stop();
+  await tick();
+});

@@ -1,0 +1,140 @@
+{
+  "defaultSet": "c2",
+  "background": "#FFFFFF",
+  "dimensions": "512x512",
+  "sets": [
+    {
+      "id": "c3",
+      "label": "C3粗线疯感涂鸦",
+      "avatars": [
+        {
+          "id": "director",
+          "file": "director.png",
+          "path": "/avatars/director.png",
+          "role": "@总控导演"
+        },
+        {
+          "id": "ideator",
+          "file": "ideator.png",
+          "path": "/avatars/ideator.png",
+          "role": "@点子王"
+        },
+        {
+          "id": "coder",
+          "file": "coder.png",
+          "path": "/avatars/coder.png",
+          "role": "@主力开发"
+        },
+        {
+          "id": "debugger",
+          "file": "debugger.png",
+          "path": "/avatars/debugger.png",
+          "role": "@IT检修"
+        },
+        {
+          "id": "writer",
+          "file": "writer.png",
+          "path": "/avatars/writer.png",
+          "role": "@大文豪"
+        },
+        {
+          "id": "designer",
+          "file": "designer.png",
+          "path": "/avatars/designer.png",
+          "role": "@生图策划"
+        },
+        {
+          "id": "inspector",
+          "file": "inspector.png",
+          "path": "/avatars/inspector.png",
+          "role": "@常规审查"
+        },
+        {
+          "id": "reviewer",
+          "file": "reviewer.png",
+          "path": "/avatars/reviewer.png",
+          "role": "@严苛审查"
+        },
+        {
+          "id": "researcher",
+          "file": "researcher.png",
+          "path": "/avatars/researcher.png",
+          "role": "@资料调研"
+        },
+        {
+          "id": "logo",
+          "file": "logo.png",
+          "path": "/avatars/logo.png",
+          "role": "BochiraStudio",
+          "description": "V2 居中粗炭笔工作台 Logo，满格纯白方形底，含右上气泡"
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "label": "C2复古器物",
+      "avatars": [
+        {
+          "id": "director",
+          "file": "retro/director.png",
+          "path": "/avatars/retro/director.png",
+          "role": "@总控导演"
+        },
+        {
+          "id": "ideator",
+          "file": "retro/ideator.png",
+          "path": "/avatars/retro/ideator.png",
+          "role": "@点子王"
+        },
+        {
+          "id": "coder",
+          "file": "retro/coder.png",
+          "path": "/avatars/retro/coder.png",
+          "role": "@主力开发"
+        },
+        {
+          "id": "debugger",
+          "file": "retro/debugger.png",
+          "path": "/avatars/retro/debugger.png",
+          "role": "@IT检修"
+        },
+        {
+          "id": "writer",
+          "file": "retro/writer.png",
+          "path": "/avatars/retro/writer.png",
+          "role": "@大文豪"
+        },
+        {
+          "id": "designer",
+          "file": "retro/designer.png",
+          "path": "/avatars/retro/designer.png",
+          "role": "@生图策划"
+        },
+        {
+          "id": "inspector",
+          "file": "retro/inspector.png",
+          "path": "/avatars/retro/inspector.png",
+          "role": "@常规审查"
+        },
+        {
+          "id": "reviewer",
+          "file": "retro/reviewer.png",
+          "path": "/avatars/retro/reviewer.png",
+          "role": "@严苛审查"
+        },
+        {
+          "id": "researcher",
+          "file": "retro/researcher.png",
+          "path": "/avatars/retro/researcher.png",
+          "role": "@资料调研"
+        },
+        {
+          "id": "logo",
+          "file": "retro/logo.png",
+          "path": "/avatars/retro/logo.png",
+          "role": "BochiraStudio"
+        }
+      ]
+    }
+  ]
+}
