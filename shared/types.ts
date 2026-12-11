@@ -194,12 +194,21 @@ export interface Scene {
   updatedAt: number;
 }
 
+export interface EngineQuotaBucket {
+  id: string;
+  label: string;
+  remainingPercent: number;
+  resetAt?: string;
+}
+
 export interface EngineStatus {
   id: EngineId;
   name: string;
   path: string | null;
   available: boolean;
   version?: string;
+  planLabel?: string;
+  quotas?: EngineQuotaBucket[];
   error?: string;
 }
 

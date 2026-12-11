@@ -9,6 +9,7 @@ import {
   DEFAULT_ROLES,
   getDirectorDispatchInstructions,
   EngineId,
+  EngineQuotaBucket,
   EngineStatus,
   MessageAttachment,
   RoleConfig,
@@ -266,16 +267,143 @@ export function readLocalCodexModels(): CodexModelEntry[] {
   }
 }
 
+async function probeAgyQuotas(binPath: string): Promise<EngineQuotaBucket[]> {
+  try {
+    const { stdout } = await execFileAsync(binPath, ['usage', '--json'], {
+      env: buildChildEnv(),
+      timeout: 15000,
+    });
+    const jsonStart = stdout.indexOf('{');
+    if (jsonStart === -1) return [];
+    const parsed = JSON.parse(stdout.slice(jsonStart)) as Record<string, unknown>;
+    const findGroups = (node: unknown): Array<Record<string, unknown>> => {
+      if (!node || typeof node !== 'object') return [];
+      const obj = node as Record<string, unknown>;
+      if (Array.isArray(obj.groups)) return obj.groups as Array<Record<string, unknown>>;
+      for (const val of Object.values(obj)) {
+        const found = findGroups(val);
+        if (found.length > 0) return found;
+      }
+      return [];
+    };
+    const groups = findGroups(parsed);
+    const result: EngineQuotaBucket[] = [];
+    for (const group of groups) {
+      const groupName = typeof group.name === 'string' ? group.name : '';
+      const shortGroup = /gemini/i.test(groupName)
+        ? 'Gemini'
+        : /claude/i.test(groupName)
+          ? 'Claude'
+          : groupName || 'AGY';
+      const buckets = Array.isArray(group.buckets) ? (group.buckets as Array<Record<string, unknown>>) : [];
+      for (const b of buckets) {
+        const frac = typeof b.remaining_fraction === 'number' ? b.remaining_fraction : null;
+        if (frac === null) continue;
+        const win = typeof b.window === 'string' ? b.window.toLowerCase() : '';
+        const winLabel = win === '5h' ? '5小时' : win === 'weekly' ? '周额度' : (typeof b.name === 'string' ? b.name : win);
+        result.push({
+          id: typeof b.id === 'string' ? b.id : `${shortGroup}-${win}`,
+          label: `${shortGroup} · ${winLabel}`,
+          remainingPercent: Math.max(0, Math.min(100, Math.round(frac * 100))),
+          resetAt: typeof b.reset_time === 'string' ? b.reset_time : undefined,
+        });
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function readLocalCodexQuotas(): { quotas: EngineQuotaBucket[]; planLabel?: string } {
+  const sessionsRoot = path.join(os.homedir(), '.codex', 'sessions');
+  try {
+    if (!fs.existsSync(sessionsRoot)) return { quotas: [] };
+    const candidates: { filePath: string; mtimeMs: number }[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+          try {
+            candidates.push({ filePath: full, mtimeMs: fs.statSync(full).mtimeMs });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    walk(sessionsRoot, 0);
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    for (const item of candidates.slice(0, 6)) {
+      const content = fs.readFileSync(item.filePath, 'utf-8');
+      const lines = content.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i];
+        if (!line || !line.includes('rate_limits')) continue;
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>;
+          const payload = obj.payload && typeof obj.payload === 'object' ? (obj.payload as Record<string, unknown>) : obj;
+          const rl = payload.rate_limits as Record<string, unknown> | undefined;
+          if (!rl || typeof rl !== 'object') continue;
+          const quotas: EngineQuotaBucket[] = [];
+          const pushWindow = (key: 'primary' | 'secondary') => {
+            const w = rl[key] as Record<string, unknown> | undefined;
+            if (!w || typeof w !== 'object' || typeof w.used_percent !== 'number') return;
+            const mins = typeof w.window_minutes === 'number' ? w.window_minutes : 0;
+            const winLabel =
+              mins > 0 && mins <= 360
+                ? `${Math.round(mins / 60)}小时`
+                : mins >= 10000
+                  ? '7天周额度'
+                  : mins > 0
+                    ? `${Math.round(mins / 60)}小时`
+                    : key === 'primary'
+                      ? '主周期'
+                      : '副周期';
+            const resetAt =
+              typeof w.resets_at === 'number' && w.resets_at > 0
+                ? new Date(w.resets_at * 1000).toISOString()
+                : undefined;
+            quotas.push({
+              id: `codex-${key}`,
+              label: `Codex · ${winLabel}`,
+              remainingPercent: Math.max(0, Math.min(100, Math.round(100 - w.used_percent))),
+              resetAt,
+            });
+          };
+          pushWindow('primary');
+          pushWindow('secondary');
+          if (quotas.length > 0) {
+            const planLabel = typeof rl.plan_type === 'string' && rl.plan_type.trim() ? rl.plan_type.trim() : undefined;
+            return { quotas, planLabel };
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    }
+  } catch {
+    // ignore fs errors
+  }
+  return { quotas: [] };
+}
+
 export async function detectEngines(): Promise<EngineStatus[]> {
   const [codexPath, agyPath] = await Promise.all([
     resolveEnginePath('codex'),
     resolveEnginePath('agy'),
   ]);
 
-  const [codexVersion, agyVersion] = await Promise.all([
+  const [codexVersion, agyVersion, agyQuotas] = await Promise.all([
     codexPath ? probeVersion('codex', codexPath) : Promise.resolve(undefined),
     agyPath ? probeVersion('agy', agyPath) : Promise.resolve(undefined),
+    agyPath ? probeAgyQuotas(agyPath) : Promise.resolve([]),
   ]);
+  const codexQuotaInfo = codexPath ? readLocalCodexQuotas() : { quotas: [] };
 
   return [
     {
@@ -284,6 +412,7 @@ export async function detectEngines(): Promise<EngineStatus[]> {
       path: agyPath,
       available: Boolean(agyPath),
       version: agyVersion,
+      quotas: agyQuotas.length > 0 ? agyQuotas : undefined,
       error: agyPath ? undefined : '未在本机检测到 agy 可执行文件',
     },
     {
@@ -292,6 +421,8 @@ export async function detectEngines(): Promise<EngineStatus[]> {
       path: codexPath,
       available: Boolean(codexPath),
       version: codexVersion,
+      planLabel: codexQuotaInfo.planLabel,
+      quotas: codexQuotaInfo.quotas.length > 0 ? codexQuotaInfo.quotas : undefined,
       error: codexPath ? undefined : '未在本机检测到 codex 可执行文件',
     },
   ];
