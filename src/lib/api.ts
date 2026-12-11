@@ -17,6 +17,7 @@ import {
   type Scene,
   type SendMessagePayload,
   type SendMessageResult,
+  type SideChatStreamEvent,
   type StreamEvent,
   type StudioPreferences,
   type UpdateProjectPayload,
@@ -50,6 +51,9 @@ function createMockAPI(): BochiraAPI {
   let preferences: StudioPreferences = { ...DEFAULT_PREVIEW_PREFERENCES };
   const listeners = new Set<(event: StreamEvent) => void>();
   const activeTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+  const sideChatListeners = new Set<(event: SideChatStreamEvent) => void>();
+  const sideChatTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+  const emitSideChat = (event: SideChatStreamEvent) => sideChatListeners.forEach((listener) => listener(event));
 
   const now = Date.now();
 
@@ -123,7 +127,7 @@ function createMockAPI(): BochiraAPI {
     },
     {
       id: 'scene_thesis',
-      title: '毕业论文第三章 · 文献与配图',
+      title: '示例场次 · 接口联调与测试',
       workspacePath: `${MOCK_WORKSPACE_PATH}/research-demo`,
       defaultRoleId: 'writer',
       roleSessions: {
@@ -588,6 +592,45 @@ function createMockAPI(): BochiraAPI {
       };
     },
 
+    async sendSideChat(payload) {
+      const content = payload.content.trim();
+      if (!content) throw new Error('请输入临时侧聊问题。');
+      const role = roles.find(({ id, locked }) => id === payload.roleId && !locked);
+      if (!role) throw new Error('请选择未锁定的角色。');
+      const messageId = uid('sidechat');
+      const timestamp = Date.now();
+      const sessionId = payload.sessionId ?? uid('sidechat_session');
+      const resumed = payload.sessionId ? '继续回答' : '收到你的临时问题';
+      const opening = `### @${role.handle}\n\n${resumed}：${content}`;
+      const reply = `${opening}\n\n这条回复来自本地预览。`;
+      sideChatTimers.set(messageId, [
+        setTimeout(() => emitSideChat({ type: 'log', messageId, line: '[预览] 开始模拟侧聊回复' }), 100),
+        setTimeout(() => emitSideChat({ type: 'content', messageId, content: opening }), 300),
+        setTimeout(() => {
+          sideChatTimers.delete(messageId);
+          emitSideChat({ type: 'status', messageId, status: 'done', content: reply, sessionId, durationMs: 850 });
+        }, 850),
+      ]);
+      return { messageId, roleId: role.id, timestamp };
+    },
+
+    async stopSideChat(messageId) {
+      let stopped = false;
+      for (const [id, timers] of sideChatTimers) {
+        if (messageId !== undefined && id !== messageId) continue;
+        timers.forEach((timer) => clearTimeout(timer));
+        sideChatTimers.delete(id);
+        stopped = true;
+        emitSideChat({ type: 'status', messageId: id, status: 'stopped' });
+      }
+      return stopped;
+    },
+
+    onSideChatEvent(callback) {
+      sideChatListeners.add(callback);
+      return () => { sideChatListeners.delete(callback); };
+    },
+
     async pickWorkspaceDir() {
       const input = window.prompt('预览模式：请输入目标工作目录路径', preferences.defaultWorkspacePath);
       return input && input.trim() ? input.trim() : null;
@@ -699,10 +742,10 @@ function createMockAPI(): BochiraAPI {
         exists: true,
         isGit: false,
         recentFiles: [
-          { name: '第三章_方法论初稿_r02.docx', relativePath: '第三章_方法论初稿_r02.docx', mtime: Date.now() - 120_000, isImage: false },
+          { name: 'design_spec_v2.md', relativePath: 'docs/design_spec_v2.md', mtime: Date.now() - 120_000, isImage: false },
           { name: '系统架构图_黑白线稿.png', relativePath: 'figures/系统架构图_黑白线稿.png', mtime: Date.now() - 480_000, isImage: true },
           { name: '实验对比数据表.xlsx', relativePath: 'data/实验对比数据表.xlsx', mtime: Date.now() - 960_000, isImage: false },
-          { name: '答辩封面概念图.png', relativePath: 'figures/答辩封面概念图.png', mtime: Date.now() - 1_800_000, isImage: true },
+          { name: 'ui_preview.png', relativePath: 'figures/ui_preview.png', mtime: Date.now() - 1_800_000, isImage: true },
         ],
       };
     },

@@ -47,6 +47,7 @@ async function startFixture(t) {
   let avatarFile;
   const avatarPng = fs.readFileSync(path.join(__dirname, '../public/avatars/ideator.png'));
   const events = [];
+  const sideEvents = [];
   const children = [];
   const retryWaits = [];
   const terminalCalls = [];
@@ -93,7 +94,9 @@ async function startFixture(t) {
     app,
     BrowserWindow: class extends EventEmitter {
       webContents = {
-        send: (_event, payload) => events.push(payload),
+        send: (channel, payload) => {
+          (channel === 'bochira:sidechat-stream' ? sideEvents : events).push(payload);
+        },
         setWindowOpenHandler() {},
         on() {},
       };
@@ -141,6 +144,7 @@ async function startFixture(t) {
     dir,
     mockNetFetch(fetchImpl) { netFetch = fetchImpl; },
     events,
+    sideEvents,
     children,
     retryWaits,
     terminalCalls,
@@ -160,8 +164,115 @@ const fakeDirector = DEFAULT_ROLES.find((role) => role.id === 'director');
 
 test('desktop IPC dispatch with fake CLI subprocesses', async (t) => {
   const fixture = await startFixture(t);
-  const { dir, file, children, events, invoke, create, get, send } = fixture;
+  const { dir, file, children, events, sideEvents, invoke, create, get, send } = fixture;
   const autoMessages = (sceneId) => get(sceneId).messages.filter((message) => message.origin === 'auto-dispatch');
+
+  await t.test('side chat starts the same role in parallel and leaves the scene, dispatch, and session pool untouched', async () => {
+    const scene = create({ autoDispatch: true });
+    const start = children.length;
+    await send(scene.id, '@总控导演 主对话正在处理的任务');
+    await tick();
+    const mainChild = children[start];
+    assert.ok(mainChild);
+    const before = get(scene.id);
+    const beforeFile = fs.readFileSync(file, 'utf8');
+    const beforeEvents = events.length;
+    const side = await invoke('sidechat:send', { sceneId: scene.id, roleId: 'director', content: '临时问题' });
+    await tick();
+    const sideChild = children[start + 1];
+    assert.ok(sideChild, 'side chat must spawn while the main child is still running');
+    assert.equal(side.roleId, 'director');
+    assert.equal(typeof side.timestamp, 'number');
+    assert.match(sideChild.prompt, /临时问题/);
+    assert.match(sideChild.prompt, /本轮已关闭/);
+    assert.doesNotMatch(sideChild.prompt, /主对话正在处理的任务/);
+    assert.ok(sideEvents.some((event) => event.messageId === side.messageId && event.type === 'log'));
+    assert.ok(!sideEvents.some((event) => event.messageId === side.messageId && event.type === 'log' && /排队/.test(event.line)));
+
+    sideChild.complete(assignment, { session: 'side-director-session' });
+    await tick();
+    assert.equal(children.length, start + 2);
+    assert.ok(sideEvents.some((event) => event.messageId === side.messageId && event.type === 'content'));
+    assert.ok(sideEvents.some((event) => event.messageId === side.messageId && event.type === 'status'
+      && event.status === 'done' && event.sessionId === 'side-director-session'));
+    assert.deepEqual(get(scene.id), before);
+    assert.equal(events.length, beforeEvents);
+    assert.equal(fs.readFileSync(file, 'utf8'), beforeFile);
+
+    await invoke('sidechat:send', { sceneId: scene.id, roleId: 'inspector', content: '临时检查' });
+    await tick();
+    children[start + 2].complete(reviewRejection);
+    await tick();
+    assert.equal(children.length, start + 3, 'a side chat review cannot start a rework run');
+    assert.deepEqual(get(scene.id), before);
+
+    mainChild.complete('主对话完成。', { session: 'main-director-session' });
+    await tick();
+    assert.equal(get(scene.id).roleSessions.director, 'main-director-session');
+  });
+
+  await t.test('side chat uses the latest four completed messages and only resumes its own scoped sessions', async () => {
+    const scene = create();
+    const start = children.length;
+    for (const index of [1, 2, 3]) {
+      await send(scene.id, `@总控导演 主场问题-${index}`);
+      children[start + index - 1].complete(`主场回复-${index}`, { session: 'main-context-session' });
+      await tick();
+    }
+    const payload = { sceneId: scene.id, roleId: 'director', content: '请概括进度', includeSceneContext: true };
+    const side = await invoke('sidechat:send', { ...payload, sessionId: 'main-context-session' });
+    await tick();
+    const contextual = children[start + 3];
+    assert.ok(!contextual.args.includes('--conversation'));
+    assert.match(contextual.prompt, /以下为主对话最近进展，仅供参考回答用户临时提问，不要输出派单行/);
+    assert.doesNotMatch(contextual.prompt, /主场(?:问题|回复)-1/);
+    for (const entry of ['主场问题-2', '主场回复-2', '主场问题-3', '主场回复-3']) {
+      assert.ok(contextual.prompt.includes(entry), entry);
+    }
+    contextual.complete('侧聊概括。', { session: 'contextual-side-session' });
+    await tick();
+    assert.ok(sideEvents.some((event) => event.messageId === side.messageId && event.sessionId === 'contextual-side-session'));
+
+    await invoke('sidechat:send', { ...payload, sessionId: 'contextual-side-session' });
+    await tick();
+    assert.ok(children[start + 4].args.includes('contextual-side-session'));
+    children[start + 4].complete('侧聊续问。');
+    await tick();
+
+    await invoke('sidechat:send', { ...payload, includeSceneContext: false, sessionId: 'contextual-side-session' });
+    await tick();
+    assert.ok(!children[start + 5].args.includes('contextual-side-session'));
+    assert.doesNotMatch(children[start + 5].prompt, /主场(?:问题|回复)-[123]/);
+    children[start + 5].complete('独立回复。');
+    await tick();
+    assert.equal(get(scene.id).roleSessions.director, 'main-context-session');
+  });
+
+  await t.test('stopping side chat only stops its virtual scene, with or without a message ID', async () => {
+    const scene = create();
+    const start = children.length;
+    const main = await send(scene.id, '@总控导演 继续执行');
+    const [mainMessageId] = main.dispatchedMessageIds;
+    const first = await invoke('sidechat:send', { sceneId: scene.id, roleId: 'director', content: '指定停止' });
+    const second = await invoke('sidechat:send', { roleId: 'coder', content: '全部停止' });
+    await tick();
+    assert.equal(children.length, start + 3);
+    assert.equal(invoke('sidechat:stop', mainMessageId), false);
+    assert.equal(invoke('sidechat:stop', first.messageId), true);
+    children[start + 1].complete('侧聊已停止。');
+    await tick();
+    assert.ok(sideEvents.some((event) => event.messageId === first.messageId && event.status === 'stopped'));
+    assert.ok(!sideEvents.some((event) => event.messageId === second.messageId && event.type === 'status'));
+    assert.equal(invoke('sidechat:stop'), true);
+    children[start + 2].complete('第二条侧聊已停止。');
+    await tick();
+    assert.ok(sideEvents.some((event) => event.messageId === second.messageId && event.status === 'stopped'));
+    assert.equal(get(scene.id).messages.find(({ id }) => id === mainMessageId).status, 'running');
+    children[start].complete('主任务正常完成。');
+    await tick();
+    assert.equal(get(scene.id).messages.find(({ id }) => id === mainMessageId).status, 'done');
+    assert.equal(invoke('sidechat:stop'), false);
+  });
 
   await t.test('skin IPC keeps the director session and uses the active coder handle on resumed runs', async () => {
     const scene = create();

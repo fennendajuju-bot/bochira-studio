@@ -5,6 +5,7 @@ import {
   CreateScenePayload,
   RoleConfig,
   SendMessagePayload,
+  SideChatStreamEvent,
   StreamEvent,
   UpdateProjectPayload,
   UpdateScenePayload,
@@ -51,6 +52,13 @@ const api: BochiraAPI = {
     return () => {
       ipcRenderer.removeListener('bochira:stream', listener);
     };
+  },
+  sendSideChat: (payload) => ipcRenderer.invoke('sidechat:send', payload),
+  stopSideChat: (messageId) => ipcRenderer.invoke('sidechat:stop', messageId),
+  onSideChatEvent: (callback) => {
+    const listener = (_ipcEvent: Electron.IpcRendererEvent, event: SideChatStreamEvent) => callback(event);
+    ipcRenderer.on('bochira:sidechat-stream', listener);
+    return () => ipcRenderer.removeListener('bochira:sidechat-stream', listener);
   },
 
   pickWorkspaceDir: () => ipcRenderer.invoke('workspace:pick'),

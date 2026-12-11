@@ -31,6 +31,7 @@ import {
   LayoutGrid,
   Columns3,
   MessageSquare,
+  MessageCircleQuestion,
   ArrowDown,
 } from 'lucide-react';
 import { getProjectColorMeta, MAX_SELECTED_SKILLS, STUDIO_SKINS, type StudioSkin, type ChatMessage, type MessageAttachment, type ProjectGroup, type RoleConfig, type Scene, type SharedSkillEntry } from '../../shared/types';
@@ -65,6 +66,10 @@ interface MainStageProps {
   ) => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  sideChatOpen: boolean;
+  sideChatRunning: boolean;
+  onToggleSideChat: () => void;
+  onSideChatTopChange: (top: number) => void;
   onSendMessage: (
     sceneId: string,
     content: string,
@@ -357,6 +362,10 @@ export const MainStage: React.FC<MainStageProps> = ({
   onAttachmentsChange,
   inspectorOpen,
   onToggleInspector,
+  sideChatOpen,
+  sideChatRunning,
+  onToggleSideChat,
+  onSideChatTopChange,
   onSendMessage,
   onStopRun,
   onDeleteMessage,
@@ -408,6 +417,18 @@ export const MainStage: React.FC<MainStageProps> = ({
   const prevSceneIdRef = useRef<string | null>(null);
   const stickToBottomRef = useRef(true);
   const crewPopoverRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const hasScene = Boolean(scene);
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const measure = () => onSideChatTopChange(header.getBoundingClientRect().bottom);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, [hasScene, onSideChatTopChange]);
 
   const runningRoleIds = new Set(
     scene?.messages.filter((message) => message.status === 'running').map((message) => message.roleId),
@@ -876,12 +897,31 @@ export const MainStage: React.FC<MainStageProps> = ({
     stageTheme === 'bg-a'
       ? { backgroundImage: `url("${import.meta.env.BASE_URL}backgrounds/bg-a-blackboard.png")` }
       : undefined;
+  const sideChatToggle = (
+    <button
+      type="button"
+      aria-expanded={sideChatOpen}
+      aria-controls="side-chat-drawer"
+      onClick={onToggleSideChat}
+      title={sideChatRunning ? '临时侧聊回复中' : '临时侧聊'}
+      className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs ${
+        sideChatOpen ? 'bg-white text-zinc-950' : 'comic-btn-outline text-zinc-300 hover:text-white'
+      }`}
+    >
+      <MessageCircleQuestion className="size-3.5" aria-hidden="true" />
+      临时侧聊
+      {sideChatRunning && <span className="size-1.5 rounded-full bg-emerald-400 motion-safe:animate-comic-pulse" aria-label="回复中" />}
+    </button>
+  );
   if (!scene) {
     return (
       <main
         style={stageBackgroundStyle}
         className={`relative flex-1 h-full flex flex-col items-center justify-center p-8 text-center ${stageBackground}`}
       >
+        <header ref={headerRef} className="absolute inset-x-0 top-0 flex justify-end px-4 py-2">
+          {sideChatToggle}
+        </header>
         <div className="max-w-md rounded-2xl bg-[#121214] border-2 border-[#F4F4F5] comic-shadow p-8">
           <div className="flex justify-center mb-4">
             <WorkbenchLogo skin={skin} className="h-16 w-16" />
@@ -906,7 +946,7 @@ export const MainStage: React.FC<MainStageProps> = ({
     <>
       <main className="flex-1 min-w-0 h-full flex flex-col bg-[#0A0A0B]">
         {/* Top Bar */}
-        <header className="min-h-14 shrink-0 px-4 py-2 border-b-[1.5px] border-[#26262A] bg-[#0E0E10] flex flex-wrap items-center gap-x-3 gap-y-2">
+        <header ref={headerRef} className="min-h-14 shrink-0 px-4 py-2 border-b-[1.5px] border-[#26262A] bg-[#0E0E10] flex flex-wrap items-center gap-x-3 gap-y-2">
           <div className="min-w-0 flex flex-[1_1_13rem] items-center gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
@@ -1174,6 +1214,7 @@ export const MainStage: React.FC<MainStageProps> = ({
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
+            {sideChatToggle}
             <button
               type="button"
               onClick={onToggleInspector}

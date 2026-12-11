@@ -330,6 +330,35 @@ export interface SendMessageResult {
   warnings?: string[];
 }
 
+export interface SideChatSendPayload {
+  sceneId?: string;
+  roleId: string;
+  content: string;
+  sessionId?: string;
+  includeSceneContext?: boolean;
+}
+
+export interface SideChatSendResult {
+  messageId: string;
+  roleId: string;
+  timestamp: number;
+}
+
+export type SideChatStreamEvent =
+  | { type: 'content'; messageId: string; content: string }
+  | { type: 'log'; messageId: string; line: string }
+  | {
+      type: 'status';
+      messageId: string;
+      status: MessageStatus;
+      content?: string;
+      sessionId?: string;
+      tokens?: number;
+      durationMs?: number;
+      error?: string;
+      warning?: string;
+    };
+
 export type StreamEvent =
   | {
       type: 'message-created';
@@ -405,6 +434,9 @@ export interface BochiraAPI {
   sendMessage: (payload: SendMessagePayload) => Promise<SendMessageResult>;
   stopRun: (sceneId: string, messageId?: string) => Promise<boolean>;
   onStreamEvent: (callback: (event: StreamEvent) => void) => () => void;
+  sendSideChat: (payload: SideChatSendPayload) => Promise<SideChatSendResult>;
+  stopSideChat: (messageId?: string) => Promise<boolean>;
+  onSideChatEvent: (callback: (event: SideChatStreamEvent) => void) => () => void;
 
   // 工作区与系统工具
   pickWorkspaceDir: () => Promise<string | null>;

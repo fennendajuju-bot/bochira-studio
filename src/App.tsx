@@ -23,6 +23,7 @@ import { api, DEFAULT_PREVIEW_PREFERENCES, isMockMode } from './lib/api';
 import { DEFAULT_CODEX_MODELS } from './lib/presets';
 import { LeftSidebar, type NavTab } from './components/LeftSidebar';
 import { MainStage } from './components/MainStage';
+import { SideChatDrawer } from './components/SideChatDrawer';
 import { RightInspector } from './components/RightInspector';
 import { RolesView } from './components/RolesView';
 import { EnginesView } from './components/EnginesView';
@@ -104,6 +105,9 @@ export const App: React.FC = () => {
     Record<string, MessageAttachment[]>
   >(loadAttachmentsFromStorage);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(loadInspectorOpen);
+  const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [sideChatRunning, setSideChatRunning] = useState(false);
+  const [sideChatTop, setSideChatTop] = useState(56);
   const [roles, setRoles] = useState<RoleConfig[]>([]);
   const [sharedSkills, setSharedSkills] = useState<SharedSkillEntry[]>([]);
   const [egoBrowser, setEgoBrowser] = useState<EgoBrowserStatus>({ available: false, path: null, skillPath: null });
@@ -858,6 +862,10 @@ export const App: React.FC = () => {
           onAttachmentsChange={updateAttachmentsForScene}
           inspectorOpen={inspectorOpen}
           onToggleInspector={toggleInspector}
+          sideChatOpen={sideChatOpen}
+          sideChatRunning={sideChatRunning}
+          onToggleSideChat={() => setSideChatOpen((open) => !open)}
+          onSideChatTopChange={setSideChatTop}
           onSendMessage={handleSendMessage}
           onStopRun={handleStopRun}
           onDeleteMessage={handleDeleteMessage}
@@ -991,6 +999,20 @@ export const App: React.FC = () => {
           />
         )}
       </div>
+
+      <SideChatDrawer
+        open={activeTab === 'stage' && sideChatOpen}
+        top={sideChatTop}
+        scene={activeScene}
+        roles={roles}
+        defaultWorkspacePath={preferences.defaultWorkspacePath}
+        onClose={() => setSideChatOpen(false)}
+        onRunningChange={setSideChatRunning}
+        onFillDraft={activeScene ? (content) => {
+          updateDraftForScene(activeScene.id, (current) => current ? `${current}\n\n${content}` : content);
+          setSideChatOpen(false);
+        } : undefined}
+      />
 
       {activeTab === 'roles' && (
         <RolesView
