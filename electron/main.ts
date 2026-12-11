@@ -35,6 +35,7 @@ import {
   detectEngines,
   EngineRunner,
   parseTargetRoles,
+  readCodexSessionContext,
   readLocalCodexModels,
   resolveEnginePath,
 } from './engines';
@@ -639,6 +640,8 @@ function sendChatMessage(payload: SendMessagePayload, defaultRoleId?: string): S
               status: result.status,
               content: result.content,
               tokens: result.tokens,
+              contextTokens: result.contextTokens,
+              contextWindow: result.contextWindow,
               durationMs: result.durationMs,
               warning: result.warning,
               requiresAgyLogin: result.requiresAgyLogin,
@@ -650,6 +653,8 @@ function sendChatMessage(payload: SendMessagePayload, defaultRoleId?: string): S
               status: result.status,
               content: result.content,
               tokens: result.tokens,
+              contextTokens: result.contextTokens,
+              contextWindow: result.contextWindow,
               durationMs: result.durationMs,
               warning: result.warning,
               requiresAgyLogin: result.requiresAgyLogin,
@@ -657,7 +662,7 @@ function sendChatMessage(payload: SendMessagePayload, defaultRoleId?: string): S
               roleId: role.id,
               error: result.error,
             });
-            if (updated) emitStream({ type: 'scene-updated', scene: updated });
+            if (updated) emitStream({ type: 'scene-updated', scene: attachLiveRoleContexts(updated) ?? updated });
 
             if (
               updated?.autoDispatch === true &&
@@ -783,6 +788,25 @@ function sendChatMessage(payload: SendMessagePayload, defaultRoleId?: string): S
   };
 }
 
+function attachLiveRoleContexts(scene: Scene | null): Scene | null {
+  if (!scene) return null;
+  const contexts: Record<string, { usedTokens: number; windowTokens: number }> = {};
+  for (const [roleId, sid] of Object.entries(scene.roleSessions || {})) {
+    if (!sid) continue;
+    const role = store.getRole(roleId);
+    if (role?.engine !== 'codex') continue;
+    const ctx = readCodexSessionContext(sid);
+    if (ctx && ctx.usedTokens > 0) {
+      contexts[roleId] = {
+        usedTokens: ctx.usedTokens,
+        windowTokens: ctx.windowTokens || 500_000,
+      };
+    }
+  }
+  if (Object.keys(contexts).length === 0) return scene;
+  return { ...scene, roleContexts: contexts };
+}
+
 function applyDockIcon(skin: StudioSkin = 'standard'): void {
   if (process.platform !== 'darwin' || !app.dock || typeof nativeImage?.createFromPath !== 'function') {
     return;
@@ -844,8 +868,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('projects:delete', (_e, projectId: string) => store.deleteProject(projectId));
 
   // --- Scenes ---
-  ipcMain.handle('scenes:list', () => store.listScenes());
-  ipcMain.handle('scenes:get', (_e, sceneId: string) => store.getScene(sceneId));
+  ipcMain.handle('scenes:list', () => store.listScenes().map((s) => attachLiveRoleContexts(s) ?? s));
+  ipcMain.handle('scenes:get', (_e, sceneId: string) => attachLiveRoleContexts(store.getScene(sceneId)));
   ipcMain.handle('scenes:create', (_e, payload: CreateScenePayload) =>
     store.createScene(payload),
   );

@@ -89,8 +89,12 @@ export interface ChatMessage {
   status: MessageStatus;
   engine?: EngineId;
   model?: string;
-  /** 本条消息消耗的 token 数（若引擎返回） */
+  /** 本条消息消耗的 token 数（若引擎返回，含多轮工具调用累计） */
   tokens?: number;
+  /** 本条消息结束时的真实单次上下文占用（若引擎提供） */
+  contextTokens?: number;
+  /** 该会话的模型上下文窗口上限 */
+  contextWindow?: number;
   /** 本次执行耗时（毫秒） */
   durationMs?: number;
   /** 是否存在工具异常或提前截断警告 */
@@ -190,6 +194,8 @@ export interface Scene {
   messages: ChatMessage[];
   /** 每个角色在本场景中复用的底层 CLI 会话 ID */
   roleSessions: Record<string, string>;
+  /** 可选：运行态补充的各角色真实上下文占用（不落盘或按需刷新） */
+  roleContexts?: Record<string, { usedTokens: number; windowTokens: number }>;
   totalTokens: number;
   updatedAt: number;
 }
@@ -395,6 +401,8 @@ export type StreamEvent =
       status: MessageStatus;
       content?: string;
       tokens?: number;
+      contextTokens?: number;
+      contextWindow?: number;
       durationMs?: number;
       warning?: string;
       requiresAgyLogin?: boolean;

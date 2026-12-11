@@ -315,6 +315,55 @@ async function probeAgyQuotas(binPath: string): Promise<EngineQuotaBucket[]> {
   }
 }
 
+export function readCodexSessionContext(
+  sessionId: string,
+): { usedTokens: number; windowTokens?: number } | null {
+  if (!sessionId || !sessionId.trim()) return null;
+  const sessionsRoot = path.join(os.homedir(), '.codex', 'sessions');
+  try {
+    if (!fs.existsSync(sessionsRoot)) return null;
+    const suffix = `${sessionId.trim()}.jsonl`;
+    let targetFile: string | null = null;
+    const walk = (dir: string, depth: number) => {
+      if (targetFile || depth > 4) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && entry.name.endsWith(suffix)) {
+          targetFile = full;
+          return;
+        }
+      }
+    };
+    walk(sessionsRoot, 0);
+    if (!targetFile) return null;
+    const lines = fs.readFileSync(targetFile, 'utf-8').split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (!line || !line.includes('last_token_usage')) continue;
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const info = (obj.payload as Record<string, unknown> | undefined)?.info as Record<string, unknown> | undefined;
+        const lastUsage = info?.last_token_usage as Record<string, unknown> | undefined;
+        const usedTokens = typeof lastUsage?.total_tokens === 'number' ? lastUsage.total_tokens : 0;
+        if (usedTokens > 0) {
+          const windowTokens =
+            typeof info?.model_context_window === 'number' && info.model_context_window > 0
+              ? info.model_context_window
+              : undefined;
+          return { usedTokens, windowTokens };
+        }
+      } catch {
+        // ignore malformed line
+      }
+    }
+  } catch {
+    // ignore fs errors
+  }
+  return null;
+}
+
 export function readLocalCodexQuotas(): { quotas: EngineQuotaBucket[]; planLabel?: string } {
   const sessionsRoot = path.join(os.homedir(), '.codex', 'sessions');
   try {
@@ -501,6 +550,8 @@ interface RunResult {
   content: string;
   sessionId?: string;
   tokens?: number;
+  contextTokens?: number;
+  contextWindow?: number;
   durationMs?: number;
   warning?: string;
   error?: string;
@@ -1396,6 +1447,10 @@ export class EngineRunner {
         if (warning) callbacks.onLog(`[警告] ${warning}`);
         const failed = role.engine === 'codex' && (providerFailed || codexReplyIncomplete);
         const shouldResetReadOnlySession = effectiveReadOnly && toolErrorCount > 0;
+        const codexCtx =
+          role.engine === 'codex' && detectedSessionId
+            ? readCodexSessionContext(detectedSessionId)
+            : null;
         callbacks.onLog(`[结束] 进程正常退出 (exit=0, ${(durationMs / 1000).toFixed(1)}s)`);
         finish({
           status: failed ? 'error' : 'done',
@@ -1403,6 +1458,8 @@ export class EngineRunner {
           sessionId: shouldResetReadOnlySession ? undefined : detectedSessionId,
           resetSession: shouldResetReadOnlySession || undefined,
           tokens: totalTokens,
+          contextTokens: codexCtx?.usedTokens,
+          contextWindow: codexCtx?.windowTokens,
           durationMs,
           warning,
           error: failed ? warning : undefined,

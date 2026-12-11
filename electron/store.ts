@@ -834,7 +834,20 @@ export class StudioStore {
   updateMessage(
     sceneId: string,
     messageId: string,
-    patch: Partial<Pick<ChatMessage, 'content' | 'status' | 'tokens' | 'logs' | 'durationMs' | 'warning' | 'requiresAgyLogin'>>,
+    patch: Partial<
+      Pick<
+        ChatMessage,
+        | 'content'
+        | 'status'
+        | 'tokens'
+        | 'contextTokens'
+        | 'contextWindow'
+        | 'logs'
+        | 'durationMs'
+        | 'warning'
+        | 'requiresAgyLogin'
+      >
+    >,
     persist = true,
   ): Scene | null {
     const scene = this.data.scenes.find((s) => s.id === sceneId);
@@ -842,6 +855,12 @@ export class StudioStore {
     const msg = scene.messages.find((m) => m.id === messageId);
     if (!msg) return null;
 
+    if (typeof patch.contextTokens === 'number') {
+      msg.contextTokens = patch.contextTokens;
+    }
+    if (typeof patch.contextWindow === 'number') {
+      msg.contextWindow = patch.contextWindow;
+    }
     if (typeof patch.content === 'string') {
       msg.content = patch.content;
     }

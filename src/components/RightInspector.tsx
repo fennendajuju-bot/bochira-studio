@@ -142,22 +142,39 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   }, [hoveredAvatar, scene]);
 
   const hoveredContext = useMemo(() => {
-    if (!hoveredSummary) return null;
-    const { role, latestMessage, messages, tokens } = hoveredSummary;
-    const windowTokens = getModelContextWindow(role.engine, role.model, codexModels);
-    const latestTokens = typeof latestMessage?.tokens === 'number' && latestMessage.tokens > 0
-      ? latestMessage.tokens
-      : 0;
-    let usedTokens = latestTokens || tokens;
+    if (!hoveredSummary || !scene) return null;
+    const { role, latestMessage, messages } = hoveredSummary;
+    const liveCtx = scene.roleContexts?.[role.id];
+    const windowTokens =
+      liveCtx?.windowTokens ||
+      latestMessage?.contextWindow ||
+      getModelContextWindow(role.engine, role.model, codexModels);
+
+    // 优先使用真实单次上下文占用（Codex rollout 的 last_token_usage）
+    let usedTokens = liveCtx?.usedTokens || latestMessage?.contextTokens || 0;
     let estimated = false;
-    if (usedTokens === 0 && messages.length > 0) {
+
+    if (usedTokens === 0) {
+      // 未拿到单次上下文精确值时：按当前场次对话字符数保守估算（绝不用多工具调用累加的 total_tokens 冒充单次上下文！）
       const charCount = messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
-      usedTokens = Math.max(1, Math.round(charCount * 0.6));
-      estimated = true;
+      const rawTokens = typeof latestMessage?.tokens === 'number' ? latestMessage.tokens : 0;
+      const stepLogs = (latestMessage?.logs || []).filter(
+        (l) => l.startsWith('[命令]') || l.startsWith('[步骤]'),
+      ).length;
+      if (rawTokens > 0 && stepLogs <= 1 && rawTokens < windowTokens) {
+        usedTokens = rawTokens;
+      } else if (rawTokens > 0 && stepLogs > 1) {
+        // 多工具调用时，单次上下文约为总消耗除以（工具步数+1）
+        usedTokens = Math.min(windowTokens, Math.round(rawTokens / (stepLogs + 1)));
+        estimated = true;
+      } else if (charCount > 0) {
+        usedTokens = Math.max(1, Math.round(charCount * 0.6));
+        estimated = true;
+      }
     }
     const percent = windowTokens > 0 ? Math.min(100, Math.round((usedTokens / windowTokens) * 100)) : 0;
     return { usedTokens, windowTokens, percent, estimated };
-  }, [hoveredSummary, codexModels]);
+  }, [hoveredSummary, scene, codexModels]);
 
   const roleMap = useMemo(() => new Map(roles.map((r) => [r.id, r])), [roles]);
   const presetGroups = useMemo(() => buildQuickSwitchGroups(codexModels), [codexModels]);
