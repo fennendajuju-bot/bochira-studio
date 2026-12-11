@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FolderGit2,
   FolderOpen,
@@ -53,6 +54,7 @@ interface RightInspectorProps {
   onReferenceFile: (relativePath: string) => void;
   onAttachWorkspaceImage: (fullPath: string) => Promise<void>;
   onOpenWorkspaceFile: (fullPath: string) => Promise<void>;
+  onRevealWorkspaceFile?: (fullPath: string) => Promise<void>;
   onGetGitDiff: (filePath?: string) => Promise<string>;
   onAuditGitChanges: (filePath?: string) => Promise<void>;
   onCollapse: () => void;
@@ -93,6 +95,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onReferenceFile,
   onAttachWorkspaceImage,
   onOpenWorkspaceFile,
+  onRevealWorkspaceFile,
   onGetGitDiff,
   onAuditGitChanges,
   onCollapse,
@@ -595,10 +598,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           {worktreeError && <p role="alert" className="mt-1 break-words text-[10px] text-red-400">{worktreeError}</p>}
 
           {workspaceInfo && (
-            <div className="mt-2.5">
-              {!workspaceInfo.exists ? (
+            <div className="mt-2.5 space-y-2.5">
+              {!workspaceInfo.exists && (
                 <p className="text-[11px] text-zinc-400">目录不存在或无权限访问</p>
-              ) : workspaceInfo.isGit ? (
+              )}
+              {workspaceInfo.exists && workspaceInfo.isGit && (
                 <div>
                   <div className="flex items-center justify-between text-[11px] mb-1.5">
                     <span className="text-zinc-400">Git 分支</span>
@@ -652,12 +656,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <p className="text-[11px] text-zinc-500">工作树干净，无未提交改动</p>
                   )}
                 </div>
-              ) : (
+              )}
+              {workspaceInfo.exists && (
                 <div>
-                  <div className="flex items-center justify-between text-[11px] mb-1.5">
-                    <span className="text-zinc-400">最近文件 / 图片</span>
-                    <span className="text-[10px] text-zinc-500">悬停可引用 / 贴图 / 打开</span>
-                  </div>
+                  <div className="mb-1.5 text-[11px] text-zinc-400">最近文件 / 图片</div>
                   {workspaceInfo.recentFiles.length > 0 ? (
                     <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
                       {workspaceInfo.recentFiles.slice(0, 12).map((file) => {
@@ -680,19 +682,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                                   ? onAttachWorkspaceImage(fullPath)
                                   : onReferenceFile(file.relativePath)
                               }
-                              className="text-[11px] text-zinc-200 hover:text-white truncate flex-1 text-left"
+                              className="min-w-0 flex-1 text-left text-[11px] text-zinc-200 hover:text-white"
                               title={
                                 file.isImage
-                                  ? `点击直接把图片「${file.name}」加入待发区`
+                                  ? `点击把图片「${file.relativePath}」加入待发区`
                                   : `点击把「${file.relativePath}」引用到输入框`
                               }
                             >
-                              {file.name.trim() || file.name}
+                              <span className="block truncate">{file.name.trim() || file.name}</span>
+                              {file.relativePath !== file.name && (
+                                <span className="block truncate text-[10px] text-zinc-400">
+                                  {file.relativePath}
+                                </span>
+                              )}
                             </button>
-                            <span className="text-[10px] text-zinc-500 shrink-0 group-hover:hidden">
+                            <span className="text-[10px] text-zinc-500 shrink-0 group-hover:hidden group-focus-within:hidden">
                               {formatRelTime(file.mtime)}
                             </span>
-                            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                            <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
                               {file.isImage && (
                                 <button
                                   type="button"
@@ -720,6 +727,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                                 <ExternalLink className="w-3 h-3" />
                               </button>
                             </div>
+                            {onRevealWorkspaceFile && (
+                              <button
+                                type="button"
+                                onClick={() => void onRevealWorkspaceFile(fullPath)}
+                                title={`在访达中显示：${fullPath}`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded p-0.5 text-[10px] text-zinc-300 hover:bg-[#1E1E24] hover:text-white"
+                              >
+                                <FolderOpen className="w-3 h-3" aria-hidden="true" />
+                                访达
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -889,10 +907,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
       )}
       {/* 右侧在组员工头像悬浮预览卡片（进度卡片或最新正文，不显示工作流日志） */}
-      {hoveredAvatar && hoveredSummary && (
+      {hoveredAvatar && hoveredSummary && createPortal(
         <div
           style={{ top: hoveredAvatar.top, right: hoveredAvatar.right }}
-          className="fixed z-50 w-72 pointer-events-none rounded-2xl bg-[#121216]/98 border-2 border-[#F4F4F5] comic-shadow p-3.5 text-left"
+          className="fixed z-[90] w-72 pointer-events-none rounded-2xl bg-[#121214] border-[1.5px] border-[#3F3F46] shadow-2xl p-3.5 text-left"
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -910,11 +928,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                 hoveredSummary.status === 'running'
-                  ? 'bg-emerald-500/20 text-emerald-300'
+                  ? 'bg-[#153228] text-emerald-300'
                   : hoveredSummary.status === 'queued'
-                    ? 'bg-amber-500/20 text-amber-200'
+                    ? 'bg-[#352910] text-amber-200'
                     : hoveredSummary.status === 'error'
-                      ? 'bg-rose-500/20 text-rose-200'
+                      ? 'bg-[#391B24] text-rose-200'
                       : 'bg-zinc-800 text-zinc-300'
               }`}
             >
@@ -926,27 +944,30 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             {hoveredSummary.taskTitle}
           </div>
 
-          {hoveredSummary.status === 'running' || hoveredSummary.status === 'queued' ? (
-            <div className="space-y-1.5">
-              <div className="h-2 w-full rounded-full bg-[#24242A] overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    hoveredSummary.status === 'queued' ? 'bg-amber-300' : 'bg-emerald-400'
-                  }`}
-                  style={{ width: `${Math.max(10, hoveredSummary.progress)}%` }}
-                />
+          <div className="rounded-lg bg-[#0B0B0D] p-2">
+            {hoveredSummary.status === 'running' || hoveredSummary.status === 'queued' ? (
+              <div className="space-y-1.5">
+                <div className="h-2 w-full rounded-full bg-[#24242A] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      hoveredSummary.status === 'queued' ? 'bg-amber-300' : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${Math.max(10, hoveredSummary.progress)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+                  <span>正在处理中</span>
+                  <span>{hoveredSummary.progress}%</span>
+                </div>
               </div>
-              <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
-                <span>正在处理中</span>
-                <span>{hoveredSummary.progress}%</span>
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs text-zinc-300 leading-relaxed line-clamp-5 break-words">
-              {hoveredSummary.latestReply}
-            </p>
-          )}
-        </div>
+            ) : (
+              <p className="text-xs text-zinc-300 leading-relaxed line-clamp-5 break-words">
+                {hoveredSummary.latestReply}
+              </p>
+            )}
+          </div>
+        </div>,
+        document.body,
       )}
     </>
   );

@@ -14,8 +14,11 @@ import {
   Send,
   Square,
   Terminal,
+  Paperclip,
+  X,
 } from 'lucide-react';
-import type { ChatMessage, RoleConfig, Scene } from '../../shared/types';
+import type { ChatMessage, MessageAttachment, RoleConfig, Scene } from '../../shared/types';
+import { api } from '../lib/api';
 import { Avatar } from './Avatar';
 import { MarkdownContent } from './MarkdownContent';
 import { formatEngineModel } from '../lib/presets';
@@ -33,13 +36,14 @@ interface MonitorViewsProps {
   roles: RoleConfig[];
   stageBackground: string;
   stageBackgroundStyle?: React.CSSProperties;
-  onSendToRole: (role: RoleConfig, text: string) => Promise<void>;
+  onSendToRole: (role: RoleConfig, text: string, attachments?: MessageAttachment[]) => Promise<void>;
   onStopRun: (messageId?: string) => Promise<void>;
   onRegenerateMessage: (message: ChatMessage) => Promise<void>;
   onAgyWebLogin: () => Promise<void>;
   onOpenTerminal: () => Promise<void>;
   onPreviewImage: (imagePath: string, name: string) => void;
   onOpenLocalFile: (filePath: string) => Promise<void>;
+  onRevealAttachment: (filePath: string) => Promise<void>;
   onOpenExternalUrl: (url: string) => Promise<void>;
 }
 
@@ -81,15 +85,17 @@ const STATUS_META: Record<
 
 const STORAGE_COL_WIDTHS = 'bochira.monitorColWidths.v1';
 const STORAGE_GRID_SIZES = 'bochira.monitorGridSizes.v1';
+const STORAGE_GRID_WEIGHTS = 'bochira.monitorGridWeights.v1';
+const STORAGE_GRID_COLUMNS = 'bochira.monitorGridColumns.v1';
 const STORAGE_ROLE_ORDER_PREFIX = 'bochira.monitorRoleOrder.v1.';
 const COLUMN_DRAG_MIME = 'application/x-bochira-monitor-role';
 
 const DEFAULT_COL_WIDTH = 420;
-const MIN_COL_WIDTH = 280;
-const MAX_COL_WIDTH = 960;
+const MIN_COL_WIDTH = 260;
+const MAX_COL_WIDTH = 1100;
 const DEFAULT_GRID_HEIGHT = 430;
-const MIN_GRID_WIDTH = 300;
-const MAX_GRID_WIDTH = 1400;
+const MIN_GRID_WIDTH = 160;
+const SPLITTER_WIDTH = 16;
 const MIN_GRID_HEIGHT = 260;
 const MAX_GRID_HEIGHT = 960;
 
@@ -102,7 +108,7 @@ function loadJsonStorage<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    return (JSON.parse(raw) as T | null) ?? fallback;
   } catch {
     return fallback;
   }
@@ -117,8 +123,81 @@ function saveJsonStorage(key: string, value: unknown): void {
 }
 
 function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, Math.round(value)));
+  return Math.min(max, Math.max(min, value));
 }
+
+const WidthSplitter: React.FC<{
+  label: string;
+  minWidth: number;
+  maxWidth?: number;
+  onResize: (leftWidth: number, rightWidth: number, splitter: HTMLDivElement) => void;
+}> = ({ label, minWidth, maxWidth = Infinity, onResize }) => {
+  const drag = useRef<{ pointerId: number; startX: number; left: number; right: number } | null>(null);
+  const [active, setActive] = useState(false);
+
+  const measurePair = (splitter: HTMLDivElement) => {
+    const left = splitter.previousElementSibling?.getBoundingClientRect().width;
+    const right = splitter.nextElementSibling?.getBoundingClientRect().width;
+    return left && right ? { left, right } : null;
+  };
+
+  const resizePair = (pair: { left: number; right: number }, target: number, splitter: HTMLDivElement) => {
+    const total = pair.left + pair.right;
+    const minimum = Math.max(minWidth, total - maxWidth);
+    const maximum = Math.min(maxWidth, total - minWidth);
+    if (minimum >= maximum) return;
+    const left = clamp(target, minimum, maximum);
+    onResize(left, total - left, splitter);
+  };
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      tabIndex={0}
+      title="左右拖动调整宽度（双击恢复等宽）"
+      style={{ width: SPLITTER_WIDTH }}
+      className="group/splitter relative flex shrink-0 touch-none select-none items-center justify-center self-stretch cursor-col-resize focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return;
+        const pair = measurePair(event.currentTarget);
+        if (!pair) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { pointerId: event.pointerId, startX: event.clientX, ...pair };
+        setActive(true);
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current;
+        if (start?.pointerId === event.pointerId) {
+          resizePair(start, start.left + event.clientX - start.startX, event.currentTarget);
+        }
+      }}
+      onLostPointerCapture={(event) => {
+        if (drag.current?.pointerId === event.pointerId) {
+          drag.current = null;
+          setActive(false);
+        }
+      }}
+      onDoubleClick={(event) => {
+        const pair = measurePair(event.currentTarget);
+        if (pair) resizePair(pair, (pair.left + pair.right) / 2, event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        const pair = measurePair(event.currentTarget);
+        if (!pair) return;
+        event.preventDefault();
+        resizePair(pair, pair.left + (event.key === 'ArrowLeft' ? -16 : 16), event.currentTarget);
+      }}
+    >
+      <span className={`pointer-events-none absolute inset-y-1 w-px transition-colors group-hover/splitter:bg-white group-focus-visible/splitter:bg-white ${active ? 'bg-white' : 'bg-zinc-600'}`} />
+      <span className={`pointer-events-none relative rounded-full border bg-[#121214] py-1 transition-colors group-hover/splitter:border-white group-hover/splitter:text-white group-focus-visible/splitter:text-white ${active ? 'border-white text-white' : 'border-zinc-600 text-zinc-400'}`}>
+        <GripVertical className="h-3.5 w-3" aria-hidden="true" />
+      </span>
+    </div>
+  );
+};
 
 const RoleMonitorCard: React.FC<{
   summary: RoleMonitorSummary;
@@ -126,8 +205,7 @@ const RoleMonitorCard: React.FC<{
   expanded: boolean;
   isColumnMode: boolean;
   columnWidth?: number;
-  gridSize?: GridCardSize;
-  gridCols?: 2 | 3;
+  gridHeight?: number;
   canMoveLeft?: boolean;
   canMoveRight?: boolean;
   isDragOver?: boolean;
@@ -137,18 +215,17 @@ const RoleMonitorCard: React.FC<{
   onColumnDragLeave?: () => void;
   onColumnDrop?: (e: React.DragEvent) => void;
   onColumnDragEnd?: () => void;
-  onResizeColumnWidth?: (width: number) => void;
-  onResetColumnWidth?: () => void;
-  onResizeGridCard?: (size: GridCardSize) => void;
-  onResetGridCard?: () => void;
+  onResizeGridHeight?: (height: number) => void;
+  onResetGridHeight?: () => void;
   onToggleExpand: () => void;
-  onSendToRole: (role: RoleConfig, text: string) => Promise<void>;
+  onSendToRole: (role: RoleConfig, text: string, attachments?: MessageAttachment[]) => Promise<void>;
   onStopRun: (messageId?: string) => Promise<void>;
   onRegenerateMessage: (message: ChatMessage) => Promise<void>;
   onAgyWebLogin: () => Promise<void>;
   onOpenTerminal: () => Promise<void>;
   onPreviewImage: (imagePath: string, name: string) => void;
   onOpenLocalFile: (filePath: string) => Promise<void>;
+  onRevealAttachment: (filePath: string) => Promise<void>;
   onOpenExternalUrl: (url: string) => Promise<void>;
 }> = ({
   summary,
@@ -156,8 +233,7 @@ const RoleMonitorCard: React.FC<{
   expanded,
   isColumnMode,
   columnWidth,
-  gridSize,
-  gridCols = 2,
+  gridHeight,
   canMoveLeft = false,
   canMoveRight = false,
   isDragOver = false,
@@ -167,10 +243,8 @@ const RoleMonitorCard: React.FC<{
   onColumnDragLeave,
   onColumnDrop,
   onColumnDragEnd,
-  onResizeColumnWidth,
-  onResetColumnWidth,
-  onResizeGridCard,
-  onResetGridCard,
+  onResizeGridHeight,
+  onResetGridHeight,
   onToggleExpand,
   onSendToRole,
   onStopRun,
@@ -179,6 +253,7 @@ const RoleMonitorCard: React.FC<{
   onOpenTerminal,
   onPreviewImage,
   onOpenLocalFile,
+  onRevealAttachment,
   onOpenExternalUrl,
 }) => {
   const { role, status, taskTitle, progress, progressStage, latestMessage, messages } = summary;
@@ -186,11 +261,12 @@ const RoleMonitorCard: React.FC<{
   const isRunning = status === 'running' || status === 'queued';
 
   const [input, setInput] = useState('');
+  const [cardAttachments, setCardAttachments] = useState<MessageAttachment[]>([]);
+  const [draggingCardFiles, setDraggingCardFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
-  const [resizing, setResizing] = useState(false);
-
   const cardRef = useRef<HTMLElement>(null);
+  const heightDrag = useRef<{ pointerId: number; startY: number; height: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const prevSceneIdRef = useRef(scene.id);
@@ -235,17 +311,122 @@ const RoleMonitorCard: React.FC<{
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
+  const appendCardAttachments = (items: MessageAttachment[]) => {
+    if (!items.length) return;
+    setCardAttachments((prev) => {
+      const seen = new Set(prev.map((a) => a.path));
+      return [...prev, ...items.filter((a) => !seen.has(a.path))];
+    });
+  };
+
+  const readFileAsDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+      reader.readAsDataURL(blob);
+    });
+
+  const importCardPathsAndBlobs = async (paths: string[], blobs: File[]) => {
+    const uniq = Array.from(new Set(paths.map((p) => p.trim()).filter(Boolean)));
+    if (uniq.length > 0 && typeof api.importAttachmentPaths === 'function') {
+      const imported = await api.importAttachmentPaths(uniq);
+      appendCardAttachments(imported);
+    }
+    for (const file of blobs) {
+      const dataUrl = await readFileAsDataUrl(file);
+      if (file.type.startsWith('image/')) {
+        const att = await api.saveClipboardImage({
+          sceneId: scene.id,
+          name: file.name && file.name !== 'image.png' ? file.name : `截图-${Date.now()}.png`,
+          mimeType: file.type || 'image/png',
+          base64: dataUrl,
+        });
+        appendCardAttachments([att]);
+      } else if (typeof api.saveClipboardFile === 'function') {
+        const att = await api.saveClipboardFile({
+          sceneId: scene.id,
+          name: file.name || `文件-${Date.now()}`,
+          mimeType: file.type || undefined,
+          base64: dataUrl,
+        });
+        appendCardAttachments([att]);
+      }
+    }
+  };
+
+  const handleCardPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const nativePaths = api.readClipboardFiles?.() || [];
+    if (nativePaths.length > 0) {
+      e.preventDefault();
+      await importCardPathsAndBlobs(nativePaths, []);
+      return;
+    }
+    const pastedFiles: File[] = [];
+    for (const item of Array.from(e.clipboardData?.items || [])) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) pastedFiles.push(f);
+      }
+    }
+    if (pastedFiles.length === 0 && e.clipboardData?.files?.length) {
+      pastedFiles.push(...Array.from(e.clipboardData.files));
+    }
+    if (pastedFiles.length === 0) return;
+    e.preventDefault();
+    const paths: string[] = [];
+    const blobs: File[] = [];
+    for (const file of pastedFiles) {
+      const p = api.getPathForFile?.(file) || (file as File & { path?: string }).path;
+      if (p) paths.push(p);
+      else blobs.push(file);
+    }
+    await importCardPathsAndBlobs(paths, blobs);
+  };
+
+  const handleCardFileDrop = async (e: React.DragEvent) => {
+    setDraggingCardFiles(false);
+    const types = Array.from(e.dataTransfer?.types || []);
+    if (types.some((t) => t.startsWith('application/x-bochira-'))) return;
+    if (!types.includes('Files') && !types.includes('text/uri-list') && !types.includes('public.file-url')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const uriRaw = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('public.file-url') || '';
+    const uriPaths: string[] = [];
+    for (const line of uriRaw.split(/\r?\n/)) {
+      const t = line.trim();
+      if (/^file:\/\//i.test(t)) {
+        try {
+          uriPaths.push(decodeURIComponent(new URL(t).pathname));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const paths: string[] = [...uriPaths];
+    const blobs: File[] = [];
+    for (const file of Array.from(e.dataTransfer.files || [])) {
+      const p = api.getPathForFile?.(file) || (file as File & { path?: string }).path;
+      if (p) paths.push(p);
+      else blobs.push(file);
+    }
+    await importCardPathsAndBlobs(paths, blobs);
+  };
+
   const handleSubmit = async () => {
     const trimmed = input.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && cardAttachments.length === 0) || sending) return;
     setSending(true);
+    const prevAttachments = cardAttachments;
     setInput('');
+    setCardAttachments([]);
     stickToBottomRef.current = true;
     setHasUnreadBelow(false);
     try {
-      await onSendToRole(role, trimmed);
+      await onSendToRole(role, trimmed, prevAttachments.length > 0 ? prevAttachments : undefined);
     } catch {
       setInput(trimmed);
+      setCardAttachments(prevAttachments);
     } finally {
       setSending(false);
     }
@@ -254,44 +435,27 @@ const RoleMonitorCard: React.FC<{
   const formatTime = (ts: number) =>
     new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 
-  const startResize = (axis: 'x' | 'y' | 'xy', e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const rect = cardRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startW = rect.width;
-    const startH = rect.height;
-    setResizing(true);
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      if (isColumnMode && onResizeColumnWidth) {
-        onResizeColumnWidth(clamp(startW + dx, MIN_COL_WIDTH, MAX_COL_WIDTH));
-        return;
+  const heightHandle: React.HTMLAttributes<HTMLDivElement> = {
+    role: 'separator',
+    'aria-orientation': 'horizontal',
+    'aria-label': `调整 @${role.handle} 卡片高度`,
+    title: '上下拖动调整卡片高度（双击还原）',
+    onPointerDown(event) {
+      const height = cardRef.current?.getBoundingClientRect().height;
+      if (event.button !== 0 || !height || heightDrag.current) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      heightDrag.current = { pointerId: event.pointerId, startY: event.clientY, height };
+    },
+    onPointerMove(event) {
+      const start = heightDrag.current;
+      if (start?.pointerId === event.pointerId) {
+        onResizeGridHeight?.(clamp(start.height + event.clientY - start.startY, MIN_GRID_HEIGHT, MAX_GRID_HEIGHT));
       }
-      if (!isColumnMode && onResizeGridCard) {
-        const nextSize: GridCardSize = { ...gridSize };
-        if (axis === 'x' || axis === 'xy') {
-          nextSize.width = clamp(startW + dx, MIN_GRID_WIDTH, MAX_GRID_WIDTH);
-        }
-        if (axis === 'y' || axis === 'xy') {
-          nextSize.height = clamp(startH + dy, MIN_GRID_HEIGHT, MAX_GRID_HEIGHT);
-        }
-        onResizeGridCard(nextSize);
-      }
-    };
-
-    const onPointerUp = () => {
-      setResizing(false);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    },
+    onLostPointerCapture(event) {
+      if (heightDrag.current?.pointerId === event.pointerId) heightDrag.current = null;
+    },
+    onDoubleClick: onResetGridHeight,
   };
 
   const cardHeightClass = expanded
@@ -304,16 +468,7 @@ const RoleMonitorCard: React.FC<{
     ? undefined
     : isColumnMode
       ? { width: `${columnWidth ?? DEFAULT_COL_WIDTH}px` }
-      : {
-          width: gridSize?.width
-            ? `${gridSize.width}px`
-            : gridCols === 3
-              ? 'calc(33.333% - 11px)'
-              : 'calc(50% - 8px)',
-          minWidth: `${MIN_GRID_WIDTH}px`,
-          maxWidth: '100%',
-          height: `${gridSize?.height ?? DEFAULT_GRID_HEIGHT}px`,
-        };
+      : { height: gridHeight ?? DEFAULT_GRID_HEIGHT };
 
   return (
     <section
@@ -330,7 +485,7 @@ const RoleMonitorCard: React.FC<{
             : status === 'error'
               ? 'border-rose-400/60'
               : 'border-[#2A2A30]'
-      } overflow-hidden shadow-lg ${resizing ? 'select-none' : ''} ${cardHeightClass}`}
+      } overflow-hidden shadow-lg ${cardHeightClass}`}
     >
       {/* Card Header */}
       <div
@@ -500,6 +655,7 @@ const RoleMonitorCard: React.FC<{
                       workspacePath={scene.workspacePath}
                       onPreviewImage={onPreviewImage}
                       onOpenLocalFile={(filePath) => void onOpenLocalFile(filePath)}
+                      onRevealInFinder={onRevealAttachment}
                       onOpenExternal={(url) => void onOpenExternalUrl(url)}
                     />
                   ) : msgRunning ? (
@@ -566,11 +722,54 @@ const RoleMonitorCard: React.FC<{
       </div>
 
       {/* Card Independent Composer (Orca Style) */}
-      <div className="p-2.5 bg-[#151519] border-t border-[#26262C] shrink-0">
-        <div className="flex items-end gap-1.5 rounded-xl bg-[#0B0B0D] border border-[#2C2C33] focus-within:border-white px-2.5 py-1.5 transition-colors">
+      <div
+        className={`p-2.5 bg-[#151519] border-t border-[#26262C] shrink-0 transition-colors ${
+          draggingCardFiles ? 'bg-[#1D1D24]' : ''
+        }`}
+        onDragOver={(e) => {
+          const types = Array.from(e.dataTransfer?.types || []);
+          if (types.some((t) => t.startsWith('application/x-bochira-'))) return;
+          if (types.includes('Files') || types.includes('text/uri-list') || types.includes('public.file-url')) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            setDraggingCardFiles(true);
+          }
+        }}
+        onDragLeave={() => setDraggingCardFiles(false)}
+        onDrop={(e) => void handleCardFileDrop(e)}
+      >
+        {cardAttachments.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {cardAttachments.map((att) => (
+              <span
+                key={att.id}
+                title={att.path}
+                className="inline-flex items-center gap-1 max-w-[160px] px-2 py-0.5 rounded-lg bg-[#0B0B0D] border border-[#32323A] text-[10px] text-zinc-200"
+              >
+                <Paperclip className="w-2.5 h-2.5 shrink-0 text-zinc-400" />
+                <span className="truncate">{att.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setCardAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                  className="text-zinc-400 hover:text-white shrink-0"
+                  title="移除附件"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div
+          className={`flex items-end gap-1.5 rounded-xl bg-[#0B0B0D] border px-2.5 py-1.5 transition-colors ${
+            draggingCardFiles ? 'border-white' : 'border-[#2C2C33] focus-within:border-white'
+          }`}
+        >
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => void handleCardPaste(e)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -578,12 +777,16 @@ const RoleMonitorCard: React.FC<{
               }
             }}
             rows={1}
-            placeholder={`直接发给 @${role.handle}…（Enter 发送）`}
-            className="flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 resize-none focus:outline-none max-h-24 leading-relaxed py-0.5"
+            placeholder={
+              draggingCardFiles
+                ? '松手添加文件或图片…'
+                : `直接发给 @${role.handle}…（支持拖放/粘贴文件）`
+            }
+            className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 resize-none focus:outline-none max-h-24 leading-relaxed py-0.5"
           />
           <button
             type="button"
-            disabled={!input.trim() || sending}
+            disabled={(!input.trim() && cardAttachments.length === 0) || sending}
             onClick={() => void handleSubmit()}
             className="p-1.5 rounded-lg bg-white text-[#0A0A0B] disabled:opacity-35 hover:bg-zinc-200 transition-colors shrink-0"
             title={`发送给 @${role.handle}`}
@@ -593,53 +796,19 @@ const RoleMonitorCard: React.FC<{
         </div>
       </div>
 
-      {/* Resize Handles */}
-      {!expanded && isColumnMode && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={`调整 @${role.handle} 栏宽度`}
-          title="左右拖动拉伸栏宽（双击还原）"
-          onPointerDown={(e) => startResize('x', e)}
-          onDoubleClick={onResetColumnWidth}
-          className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize group/resizer z-20 flex items-center justify-center"
-        >
-          <span className="w-0.5 h-10 rounded-full bg-zinc-600/0 group-hover/resizer:bg-white/70 transition-colors" />
-        </div>
-      )}
-
       {!expanded && !isColumnMode && (
         <>
           <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={`调整 @${role.handle} 卡片宽度`}
-            title="左右拖动拉伸卡片宽度（双击还原）"
-            onPointerDown={(e) => startResize('x', e)}
-            onDoubleClick={onResetGridCard}
-            className="absolute top-3 right-0 bottom-4 w-2 cursor-ew-resize group/resizer-x z-20 flex items-center justify-center"
+            {...heightHandle}
+            className="absolute inset-x-4 bottom-0 z-20 flex h-3 touch-none select-none cursor-ns-resize items-center justify-center group/height"
           >
-            <span className="w-0.5 h-10 rounded-full bg-zinc-600/0 group-hover/resizer-x:bg-white/60 transition-colors" />
+            <span className="pointer-events-none h-0.5 w-10 rounded-full bg-zinc-500 transition-colors group-hover/height:bg-white group-active/height:bg-white" />
           </div>
           <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label={`调整 @${role.handle} 卡片高度`}
-            title="上下拖动拉伸卡片高度（双击还原）"
-            onPointerDown={(e) => startResize('y', e)}
-            onDoubleClick={onResetGridCard}
-            className="absolute left-3 right-4 bottom-0 h-2 cursor-ns-resize group/resizer-y z-20 flex items-center justify-center"
+            {...heightHandle}
+            className="absolute bottom-0 right-0 z-30 flex h-5 w-5 touch-none select-none cursor-ns-resize items-end justify-end p-1 text-zinc-400 transition-colors hover:text-white active:text-white"
           >
-            <span className="h-0.5 w-10 rounded-full bg-zinc-600/0 group-hover/resizer-y:bg-white/60 transition-colors" />
-          </div>
-          <div
-            aria-label={`拉伸 @${role.handle} 对话框大小`}
-            title="拖拽右下角自由拉伸对话框宽高（双击还原默认大小）"
-            onPointerDown={(e) => startResize('xy', e)}
-            onDoubleClick={onResetGridCard}
-            className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-1 text-zinc-500 hover:text-white transition-colors"
-          >
-            <svg viewBox="0 0 10 10" className="w-2.5 h-2.5" aria-hidden="true">
+            <svg viewBox="0 0 10 10" className="pointer-events-none h-3 w-3" aria-hidden="true">
               <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
           </div>
@@ -664,9 +833,12 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
   onOpenTerminal,
   onPreviewImage,
   onOpenLocalFile,
+  onRevealAttachment,
   onOpenExternalUrl,
 }) => {
-  const [gridCols, setGridCols] = useState<2 | 3>(2);
+  const [gridCols, setGridCols] = useState<2 | 3>(() =>
+    loadJsonStorage<number>(STORAGE_GRID_COLUMNS, 2) === 3 ? 3 : 2,
+  );
   const [pinnedRoleIds, setPinnedRoleIds] = useState<string[]>([]);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [roleOrder, setRoleOrder] = useState<string[]>(() =>
@@ -677,6 +849,9 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
   );
   const [gridSizes, setGridSizes] = useState<Record<string, GridCardSize>>(() =>
     loadJsonStorage<Record<string, GridCardSize>>(STORAGE_GRID_SIZES, {}),
+  );
+  const [gridWeights, setGridWeights] = useState<Record<string, number[]>>(() =>
+    loadJsonStorage<Record<string, number[]>>(STORAGE_GRID_WEIGHTS, {}),
   );
   const [draggingRoleId, setDraggingRoleId] = useState<string | null>(null);
   const [dragOverRoleId, setDragOverRoleId] = useState<string | null>(null);
@@ -730,55 +905,48 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
     persistRoleOrder(next);
   };
 
-  const handleResizeColumnWidth = (roleId: string, width: number) => {
-    setColWidths((prev) => {
-      const next = { ...prev, [roleId]: width };
-      saveJsonStorage(STORAGE_COL_WIDTHS, next);
-      return next;
-    });
+  useEffect(() => {
+    saveJsonStorage(STORAGE_COL_WIDTHS, colWidths);
+  }, [colWidths]);
+
+  useEffect(() => {
+    saveJsonStorage(STORAGE_GRID_SIZES, gridSizes);
+  }, [gridSizes]);
+
+  useEffect(() => {
+    saveJsonStorage(STORAGE_GRID_WEIGHTS, gridWeights);
+  }, [gridWeights]);
+
+  useEffect(() => {
+    saveJsonStorage(STORAGE_GRID_COLUMNS, gridCols);
+  }, [gridCols]);
+
+  const handleResizeGridHeight = (roleId: string, height: number | undefined) => {
+    setGridSizes((prev) => ({
+      ...prev,
+      [roleId]: { ...prev[roleId], height },
+    }));
   };
 
-  const handleResetColumnWidth = (roleId: string) => {
-    setColWidths((prev) => {
-      if (!(roleId in prev)) return prev;
-      const next = { ...prev };
-      delete next[roleId];
-      saveJsonStorage(STORAGE_COL_WIDTHS, next);
-      return next;
-    });
-  };
-
-  const handleResizeGridCard = (roleId: string, size: GridCardSize) => {
-    setGridSizes((prev) => {
-      const next = { ...prev, [roleId]: size };
-      saveJsonStorage(STORAGE_GRID_SIZES, next);
-      return next;
-    });
-  };
-
-  const handleResetGridCard = (roleId: string) => {
-    setGridSizes((prev) => {
-      if (!(roleId in prev)) return prev;
-      const next = { ...prev };
-      delete next[roleId];
-      saveJsonStorage(STORAGE_GRID_SIZES, next);
-      return next;
-    });
-  };
+  const gridRows: RoleMonitorSummary[][] = [];
+  for (let index = 0; index < summaries.length; index += gridCols) {
+    gridRows.push(summaries.slice(index, index + gridCols));
+  }
 
   const hasCustomLayout =
     mode === 'grid'
-      ? summaries.some((s) => Boolean(gridSizes[s.role.id]))
-      : roleOrder.length > 0 || summaries.some((s) => Boolean(colWidths[s.role.id]));
+      ? gridCols !== 2 || Object.keys(gridWeights).length > 0 ||
+        summaries.some(({ role }) => gridSizes[role.id]?.height || gridSizes[role.id]?.width)
+      : roleOrder.length > 0 || summaries.some(({ role }) => colWidths[role.id] !== undefined);
 
   const handleResetLayout = () => {
     if (mode === 'grid') {
       setGridSizes({});
-      saveJsonStorage(STORAGE_GRID_SIZES, {});
+      setGridWeights({});
+      setGridCols(2);
     } else {
       persistRoleOrder([]);
       setColWidths({});
-      saveJsonStorage(STORAGE_COL_WIDTHS, {});
     }
   };
 
@@ -796,7 +964,7 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
   return (
     <div
       style={stageBackgroundStyle}
-      className={`flex-1 min-h-0 flex flex-col ${stageBackground}`}
+      className={`flex-1 min-w-0 min-h-0 flex flex-col ${stageBackground}`}
     >
       {/* Monitor Sub-Toolbar */}
       <div className="px-5 py-2 bg-[#0E0E10]/90 border-b border-[#24242A] flex items-center justify-between gap-3 shrink-0">
@@ -848,7 +1016,7 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
               type="button"
               onClick={handleResetLayout}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg comic-btn-outline text-[11px] font-bold text-zinc-300 hover:text-white"
-              title={mode === 'grid' ? '恢复所有卡片默认大小' : '恢复栏目默认顺序与宽度'}
+              title={mode === 'grid' ? '恢复默认列数与卡片尺寸' : '恢复栏目默认顺序与宽度'}
             >
               <RotateCcw className="w-3 h-3" />
               重置布局
@@ -906,93 +1074,151 @@ export const MonitorViews: React.FC<MonitorViewsProps> = ({
             onOpenTerminal={onOpenTerminal}
             onPreviewImage={onPreviewImage}
             onOpenLocalFile={onOpenLocalFile}
+            onRevealAttachment={onRevealAttachment}
             onOpenExternalUrl={onOpenExternalUrl}
           />
         </div>
       ) : mode === 'grid' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto p-4">
-          <div className="flex flex-wrap items-start gap-4">
-            {summaries.map((summary) => (
-              <RoleMonitorCard
-                key={summary.role.id}
-                summary={summary}
-                scene={scene}
-                expanded={false}
-                isColumnMode={false}
-                gridCols={gridCols}
-                gridSize={gridSizes[summary.role.id]}
-                onResizeGridCard={(size) => handleResizeGridCard(summary.role.id, size)}
-                onResetGridCard={() => handleResetGridCard(summary.role.id)}
-                onToggleExpand={() => onExpandRole(summary.role.id)}
-                onSendToRole={onSendToRole}
-                onStopRun={onStopRun}
-                onRegenerateMessage={onRegenerateMessage}
-                onAgyWebLogin={onAgyWebLogin}
-                onOpenTerminal={onOpenTerminal}
-                onPreviewImage={onPreviewImage}
-                onOpenLocalFile={onOpenLocalFile}
-                onOpenExternalUrl={onOpenExternalUrl}
-              />
-            ))}
+        <div className="flex-1 min-h-0 overflow-auto p-4">
+          <div className="space-y-4">
+            {gridRows.map((row) => {
+              const rowKey = JSON.stringify([gridCols, ...row.map(({ role }) => role.id)]);
+              // Pixel widths from the previous layout provide starting weights for existing cards.
+              const weights = gridWeights[rowKey] ??
+                row.map(({ role }) => gridSizes[role.id]?.width ?? DEFAULT_COL_WIDTH);
+              return (
+                <div
+                  key={row[0].role.id}
+                  className="grid items-start"
+                  style={{
+                    width: `calc(${row.length / gridCols * 100}% - ${SPLITTER_WIDTH * (1 - row.length / gridCols)}px)`,
+                    minWidth: row.length * MIN_GRID_WIDTH + (row.length - 1) * SPLITTER_WIDTH,
+                    gridTemplateColumns: weights
+                      .map((weight) => `minmax(${MIN_GRID_WIDTH}px, ${weight}fr)`)
+                      .join(` ${SPLITTER_WIDTH}px `),
+                  }}
+                >
+                  {row.map((summary, index) => {
+                    const nextRole = row[index + 1]?.role;
+                    return (
+                      <React.Fragment key={summary.role.id}>
+                        <div data-monitor-grid-card className="min-w-0">
+                          <RoleMonitorCard
+                            summary={summary}
+                            scene={scene}
+                            expanded={false}
+                            isColumnMode={false}
+                            gridHeight={gridSizes[summary.role.id]?.height}
+                            onResizeGridHeight={(height) => handleResizeGridHeight(summary.role.id, height)}
+                            onResetGridHeight={() => handleResizeGridHeight(summary.role.id, undefined)}
+                            onToggleExpand={() => onExpandRole(summary.role.id)}
+                            onSendToRole={onSendToRole}
+                            onStopRun={onStopRun}
+                            onRegenerateMessage={onRegenerateMessage}
+                            onAgyWebLogin={onAgyWebLogin}
+                            onOpenTerminal={onOpenTerminal}
+                            onPreviewImage={onPreviewImage}
+                            onOpenLocalFile={onOpenLocalFile}
+                            onRevealAttachment={onRevealAttachment}
+                            onOpenExternalUrl={onOpenExternalUrl}
+                          />
+                        </div>
+                        {nextRole && (
+                          <WidthSplitter
+                            key={nextRole.id}
+                            label={`调整 @${summary.role.handle} 和 @${nextRole.handle} 的卡片宽度`}
+                            minWidth={MIN_GRID_WIDTH}
+                            onResize={(left, right, splitter) => {
+                              const cards = splitter.parentElement?.querySelectorAll(':scope > [data-monitor-grid-card]');
+                              if (!cards) return;
+                              const widths = Array.from(cards, (card) => card.getBoundingClientRect().width);
+                              widths[index] = left;
+                              widths[index + 1] = right;
+                              setGridWeights((prev) => ({ ...prev, [rowKey]: widths }));
+                            }}
+                          />
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-4">
-          <div className="h-full flex items-stretch gap-4 min-w-max">
-            {summaries.map((summary, idx) => (
-              <RoleMonitorCard
-                key={summary.role.id}
-                summary={summary}
-                scene={scene}
-                expanded={false}
-                isColumnMode
-                columnWidth={colWidths[summary.role.id]}
-                canMoveLeft={idx > 0}
-                canMoveRight={idx < summaries.length - 1}
-                isDragOver={dragOverRoleId === summary.role.id && draggingRoleId !== summary.role.id}
-                onMoveColumn={(delta) => handleMoveRole(summary.role.id, delta)}
-                onColumnDragStart={(e) => {
-                  setDraggingRoleId(summary.role.id);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData(COLUMN_DRAG_MIME, summary.role.id);
-                  e.dataTransfer.setData('text/plain', summary.role.id);
-                }}
-                onColumnDragOver={(e) => {
-                  if (!draggingRoleId || draggingRoleId === summary.role.id) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverRoleId !== summary.role.id) setDragOverRoleId(summary.role.id);
-                }}
-                onColumnDragLeave={() => {
-                  setDragOverRoleId((prev) => (prev === summary.role.id ? null : prev));
-                }}
-                onColumnDrop={(e) => {
-                  e.preventDefault();
-                  const fromId =
-                    e.dataTransfer.getData(COLUMN_DRAG_MIME) ||
-                    draggingRoleId ||
-                    e.dataTransfer.getData('text/plain');
-                  setDraggingRoleId(null);
-                  setDragOverRoleId(null);
-                  if (fromId) handleReorderRole(fromId, summary.role.id);
-                }}
-                onColumnDragEnd={() => {
-                  setDraggingRoleId(null);
-                  setDragOverRoleId(null);
-                }}
-                onResizeColumnWidth={(width) => handleResizeColumnWidth(summary.role.id, width)}
-                onResetColumnWidth={() => handleResetColumnWidth(summary.role.id)}
-                onToggleExpand={() => onExpandRole(summary.role.id)}
-                onSendToRole={onSendToRole}
-                onStopRun={onStopRun}
-                onRegenerateMessage={onRegenerateMessage}
-                onAgyWebLogin={onAgyWebLogin}
-                onOpenTerminal={onOpenTerminal}
-                onPreviewImage={onPreviewImage}
-                onOpenLocalFile={onOpenLocalFile}
-                onOpenExternalUrl={onOpenExternalUrl}
-              />
-            ))}
+          <div className="h-full flex items-stretch min-w-max">
+            {summaries.map((summary, idx) => {
+              const nextRole = summaries[idx + 1]?.role;
+              return (
+                <React.Fragment key={summary.role.id}>
+                  <RoleMonitorCard
+                    summary={summary}
+                    scene={scene}
+                    expanded={false}
+                    isColumnMode
+                    columnWidth={clamp(colWidths[summary.role.id] ?? DEFAULT_COL_WIDTH, MIN_COL_WIDTH, MAX_COL_WIDTH)}
+                    canMoveLeft={idx > 0}
+                    canMoveRight={idx < summaries.length - 1}
+                    isDragOver={dragOverRoleId === summary.role.id && draggingRoleId !== summary.role.id}
+                    onMoveColumn={(delta) => handleMoveRole(summary.role.id, delta)}
+                    onColumnDragStart={(e) => {
+                      setDraggingRoleId(summary.role.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData(COLUMN_DRAG_MIME, summary.role.id);
+                      e.dataTransfer.setData('text/plain', summary.role.id);
+                    }}
+                    onColumnDragOver={(e) => {
+                      if (!draggingRoleId || draggingRoleId === summary.role.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverRoleId !== summary.role.id) setDragOverRoleId(summary.role.id);
+                    }}
+                    onColumnDragLeave={() => {
+                      setDragOverRoleId((prev) => (prev === summary.role.id ? null : prev));
+                    }}
+                    onColumnDrop={(e) => {
+                      e.preventDefault();
+                      const fromId =
+                        e.dataTransfer.getData(COLUMN_DRAG_MIME) ||
+                        draggingRoleId ||
+                        e.dataTransfer.getData('text/plain');
+                      setDraggingRoleId(null);
+                      setDragOverRoleId(null);
+                      if (fromId) handleReorderRole(fromId, summary.role.id);
+                    }}
+                    onColumnDragEnd={() => {
+                      setDraggingRoleId(null);
+                      setDragOverRoleId(null);
+                    }}
+                    onToggleExpand={() => onExpandRole(summary.role.id)}
+                    onSendToRole={onSendToRole}
+                    onStopRun={onStopRun}
+                    onRegenerateMessage={onRegenerateMessage}
+                    onAgyWebLogin={onAgyWebLogin}
+                    onOpenTerminal={onOpenTerminal}
+                    onPreviewImage={onPreviewImage}
+                    onOpenLocalFile={onOpenLocalFile}
+                    onRevealAttachment={onRevealAttachment}
+                    onOpenExternalUrl={onOpenExternalUrl}
+                  />
+                  {nextRole && (
+                    <WidthSplitter
+                      key={nextRole.id}
+                      label={`调整 @${summary.role.handle} 和 @${nextRole.handle} 的栏宽`}
+                      minWidth={MIN_COL_WIDTH}
+                      maxWidth={MAX_COL_WIDTH}
+                      onResize={(left, right) => setColWidths((prev) => ({
+                        ...prev,
+                        [summary.role.id]: left,
+                        [nextRole.id]: right,
+                      }))}
+                    />
+                  )}
+                </React.Fragment>
+              );
+            })}
           </div>
         </div>
       )}

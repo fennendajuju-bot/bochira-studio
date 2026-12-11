@@ -110,9 +110,47 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
     reader.readAsDataURL(blob);
   });
+}
+
+function isExternalFileDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  const types = Array.from(dt.types || []);
+  if (types.some((t) => t.startsWith('application/x-bochira-'))) return false;
+  return types.includes('Files') || types.includes('text/uri-list') || types.includes('public.file-url');
+}
+
+function extractPathsFromUriList(uriList: string): string[] {
+  if (!uriList) return [];
+  const paths: string[] = [];
+  for (const rawLine of uriList.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^file:\/\//i.test(line)) {
+      try {
+        const u = new URL(line);
+        const decoded = decodeURIComponent(u.pathname);
+        if (decoded) paths.push(decoded);
+      } catch {
+        // ignore malformed URI
+      }
+    }
+  }
+  return paths;
+}
+
+function getFileTypeBadge(fileName: string): { label: string; badgeClass: string } {
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') return { label: 'PDF', badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40' };
+  if (['doc', 'docx', 'rtf', 'pages'].includes(ext)) return { label: 'DOC', badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40' };
+  if (['xls', 'xlsx', 'csv', 'numbers'].includes(ext)) return { label: 'XLS', badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' };
+  if (['ppt', 'pptx', 'key'].includes(ext)) return { label: 'PPT', badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
+  if (['md', 'txt', 'json', 'yaml', 'yml'].includes(ext)) return { label: ext.toUpperCase(), badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/40' };
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return { label: 'ZIP', badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40' };
+  if (ext && ext.length <= 4) return { label: ext.toUpperCase(), badgeClass: 'bg-zinc-700/60 text-zinc-200 border-zinc-600' };
+  return { label: 'FILE', badgeClass: 'bg-zinc-700/60 text-zinc-200 border-zinc-600' };
 }
 
 function summarizeLogs(logs: string[]) {
@@ -587,16 +625,6 @@ export const MainStage: React.FC<MainStageProps> = ({
     textareaRef.current?.focus();
   };
 
-  const appendFilePathsToDraft = (targetSceneId: string, paths: string[]) => {
-    if (!paths || paths.length === 0) return;
-    const refs = paths.map((p) => `\`${p}\``).join(' ');
-    onDraftChange(targetSceneId, (current) => {
-      const prefix = current && !current.endsWith('\n') && !current.endsWith(' ') ? '\n' : '';
-      return `${current}${prefix}请参考以下文件：${refs}\n`;
-    });
-    textareaRef.current?.focus();
-  };
-
   const addAttachments = (targetSceneId: string, items: MessageAttachment[]) => {
     if (!items || items.length === 0) return;
     onAttachmentsChange(targetSceneId, (prev) => {
@@ -627,81 +655,124 @@ export const MainStage: React.FC<MainStageProps> = ({
   };
 
   const importFilePaths = async (targetSceneId: string, paths: string[]) => {
-    if (paths.length === 0) return;
-    const imported = await onImportAttachmentPaths(paths);
-    addAttachments(targetSceneId, imported.filter((item) => item.kind === 'image'));
-    appendFilePathsToDraft(targetSceneId, imported.filter((item) => item.kind !== 'image').map((item) => item.path));
+    const uniquePaths = Array.from(new Set(paths.map((p) => p.trim()).filter(Boolean)));
+    if (uniquePaths.length === 0) return;
+    const imported = await onImportAttachmentPaths(uniquePaths);
+    if (imported.length > 0) {
+      addAttachments(targetSceneId, imported);
+      textareaRef.current?.focus();
+    }
   };
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!scene) return;
-    const targetSceneId = scene.id;
-    const items = Array.from(e.clipboardData?.items || []);
-    const imageFiles: File[] = [];
-    for (const item of items) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const f = item.getAsFile();
-        if (f) imageFiles.push(f);
-      }
-    }
-    if (imageFiles.length === 0) return;
-
-    // 拦截默认粘贴，把剪贴板截图落盘并展示缩略图
-    e.preventDefault();
+  const saveDroppedOrPastedFiles = async (targetSceneId: string, files: File[]) => {
+    if (files.length === 0) return;
     setPastingImage(true);
     try {
       const saved: MessageAttachment[] = [];
-      for (const file of imageFiles) {
+      for (const file of files) {
         const dataUrl = await readBlobAsDataUrl(file);
-        const att = await onSaveClipboardImage({
-          sceneId: targetSceneId,
-          name: file.name && file.name !== 'image.png' ? file.name : `截图-${Date.now()}.png`,
-          mimeType: file.type || 'image/png',
-          base64: dataUrl,
-        });
-        saved.push(att);
+        if (file.type.startsWith('image/')) {
+          const att = await onSaveClipboardImage({
+            sceneId: targetSceneId,
+            name: file.name && file.name !== 'image.png' ? file.name : `截图-${Date.now()}.png`,
+            mimeType: file.type || 'image/png',
+            base64: dataUrl,
+          });
+          saved.push(att);
+        } else if (typeof api.saveClipboardFile === 'function') {
+          const att = await api.saveClipboardFile({
+            sceneId: targetSceneId,
+            name: file.name || `文件-${Date.now()}`,
+            mimeType: file.type || undefined,
+            base64: dataUrl,
+          });
+          saved.push(att);
+        }
       }
       addAttachments(targetSceneId, saved);
     } catch (err) {
-      console.error('[MainStage] paste image failed:', err);
+      console.error('[MainStage] save pasted/dropped file failed:', err);
     } finally {
       setPastingImage(false);
     }
   };
 
-  const handleDropFiles = async (e: React.DragEvent) => {
-    setDraggingFiles(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length === 0) return;
-    e.preventDefault();
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (!scene) return;
     const targetSceneId = scene.id;
 
-    const nativePaths: string[] = [];
-    const imageBlobs: File[] = [];
+    // 1. 优先同步读取 macOS 原生剪贴板里的真实文件路径（访达 / 微信复制的文件）
+    const nativeClipboardPaths = api.readClipboardFiles?.() || [];
+    if (nativeClipboardPaths.length > 0) {
+      e.preventDefault();
+      await importFilePaths(targetSceneId, nativeClipboardPaths);
+      return;
+    }
+
+    // 2. 兜底读取浏览器 clipboardData 中的文件（截图、微信复制的图片/文件 Blob）
+    const pastedFiles: File[] = [];
+    const items = Array.from(e.clipboardData?.items || []);
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) pastedFiles.push(f);
+      }
+    }
+    if (pastedFiles.length === 0 && e.clipboardData?.files?.length) {
+      pastedFiles.push(...Array.from(e.clipboardData.files));
+    }
+    if (pastedFiles.length === 0) return;
+
+    // 拦截默认粘贴，避免把文件名字符串贴进输入框
+    e.preventDefault();
+    const resolvedPaths: string[] = [];
+    const fallbackBlobs: File[] = [];
+    for (const file of pastedFiles) {
+      const p = api.getPathForFile?.(file) || (file as File & { path?: string }).path;
+      if (p) resolvedPaths.push(p);
+      else fallbackBlobs.push(file);
+    }
+    if (resolvedPaths.length > 0) {
+      await importFilePaths(targetSceneId, resolvedPaths);
+    }
+    if (fallbackBlobs.length > 0) {
+      await saveDroppedOrPastedFiles(targetSceneId, fallbackBlobs);
+    }
+  };
+
+  const handleDropFiles = async (e: React.DragEvent) => {
+    setDraggingFiles(false);
+    if (!isExternalFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!scene) return;
+    const targetSceneId = scene.id;
+
+    const files = Array.from(e.dataTransfer.files || []);
+    const uriPaths = extractPathsFromUriList(
+      e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('public.file-url') || '',
+    );
+
+    const nativePaths: string[] = [...uriPaths];
+    const fallbackBlobs: File[] = [];
     try {
       for (const file of files) {
-        const path = api.getPathForFile?.(file) || (file as File & { path?: string }).path;
-        if (path) nativePaths.push(path);
-        else if (file.type.startsWith('image/')) imageBlobs.push(file);
+        const filePath = api.getPathForFile?.(file) || (file as File & { path?: string }).path;
+        if (filePath) {
+          nativePaths.push(filePath);
+        } else {
+          fallbackBlobs.push(file);
+        }
       }
 
-      await importFilePaths(targetSceneId, nativePaths);
-      if (imageBlobs.length === 0) return;
-      setPastingImage(true);
-      for (const file of imageBlobs) {
-        const attachment = await onSaveClipboardImage({
-          sceneId: targetSceneId,
-          name: file.name,
-          mimeType: file.type,
-          base64: await readBlobAsDataUrl(file),
-        });
-        addAttachments(targetSceneId, [attachment]);
+      if (nativePaths.length > 0) {
+        await importFilePaths(targetSceneId, nativePaths);
+      }
+      if (fallbackBlobs.length > 0) {
+        await saveDroppedOrPastedFiles(targetSceneId, fallbackBlobs);
       }
     } catch (error) {
       console.error('[MainStage] drop files failed:', error);
-    } finally {
-      if (imageBlobs.length > 0) setPastingImage(false);
     }
   };
 
@@ -1145,11 +1216,13 @@ export const MainStage: React.FC<MainStageProps> = ({
             roles={roles}
             stageBackground={stageBackground}
             stageBackgroundStyle={stageBackgroundStyle}
-            onSendToRole={async (role, text) => {
-              const prompt = text.startsWith(`@${role.handle}`)
-                ? text
-                : `@${role.handle} ${text}`;
-              await onSendMessage(scene.id, prompt);
+            onSendToRole={async (role, text, cardAttachments) => {
+              const prompt = text.trim()
+                ? text.startsWith(`@${role.handle}`)
+                  ? text
+                  : `@${role.handle} ${text}`
+                : `@${role.handle}`;
+              await onSendMessage(scene.id, prompt, cardAttachments);
             }}
             onStopRun={onStopRun}
             onRegenerateMessage={onRegenerateMessage}
@@ -1164,13 +1237,14 @@ export const MainStage: React.FC<MainStageProps> = ({
               })
             }
             onOpenLocalFile={onOpenLocalFile}
+            onRevealAttachment={onRevealAttachment}
             onOpenExternalUrl={onOpenExternalUrl}
           />
         ) : (
           <div
             className="flex flex-1 min-h-0 flex-col"
             onDragOver={(event) => {
-              if (!event.dataTransfer.types.includes('Files')) return;
+              if (!isExternalFileDrag(event.dataTransfer)) return;
               event.preventDefault();
               event.dataTransfer.dropEffect = 'copy';
               setDraggingFiles(true);
@@ -1510,6 +1584,7 @@ export const MainStage: React.FC<MainStageProps> = ({
                             })
                           }
                           onOpenLocalFile={onOpenLocalFile}
+                          onRevealInFinder={onRevealAttachment}
                           onOpenExternal={onOpenExternalUrl}
                         />
                       ) : isRunning ? (
@@ -1744,22 +1819,23 @@ export const MainStage: React.FC<MainStageProps> = ({
                 : 'border-[#323238] focus-within:border-white'
             }`}
           >
-            {/* Pending Image / Attachment Strip (isolated per scene!) */}
+            {/* Pending Image / Attachment Strip (Codex-style cards, isolated per scene!) */}
             {(attachments.length > 0 || pastingImage) && (
-              <div className="mb-2.5 flex items-center gap-2 flex-wrap">
+              <div className="mb-2.5 flex items-stretch gap-2 flex-wrap">
                 {attachments.map((att) => {
                   const imgSrc = att.kind === 'image' ? getAttachmentImageSrc(att) : '';
+                  const fileBadge = att.kind !== 'image' ? getFileTypeBadge(att.name) : null;
                   return (
                     <div
                       key={att.id}
-                      className="group/att relative rounded-xl border border-[#323238] bg-[#0A0A0B] overflow-hidden flex items-center gap-2 pr-6"
+                      className="group/att relative rounded-xl border border-[#323238] hover:border-zinc-400 bg-[#0A0A0B] overflow-hidden flex flex-col w-[112px] shrink-0 transition-colors"
                       title={att.path}
                     >
                       {att.kind === 'image' && imgSrc ? (
                         <button
                           type="button"
                           onClick={() => setLightboxImage(att)}
-                          className="block w-14 h-14 shrink-0 overflow-hidden bg-[#141418]"
+                          className="block w-full h-16 overflow-hidden bg-[#141418]"
                         >
                           <img
                             src={imgSrc}
@@ -1768,22 +1844,28 @@ export const MainStage: React.FC<MainStageProps> = ({
                           />
                         </button>
                       ) : (
-                        <div className="w-10 h-10 shrink-0 flex items-center justify-center bg-[#141418] text-zinc-300">
-                          <Paperclip className="w-4 h-4" />
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void onOpenLocalFile(att.path)}
+                          className="w-full h-14 flex flex-col items-center justify-center gap-1 bg-[#16161B] hover:bg-[#1E1E24] transition-colors px-2"
+                          title={`点击打开文件：${att.path}`}
+                        >
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold font-mono tracking-wider ${fileBadge?.badgeClass}`}
+                          >
+                            {fileBadge?.label}
+                          </span>
+                        </button>
                       )}
-                      <div className="min-w-0 max-w-[130px] py-1">
+                      <div className="px-2 py-1.5 bg-[#101014] border-t border-[#24242A]">
                         <div className="text-[11px] font-semibold text-zinc-100 truncate">
                           {att.name}
-                        </div>
-                        <div className="text-[10px] font-mono text-zinc-500">
-                          {att.kind === 'image' ? '图片附件' : '文件'}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleRemoveAttachment(att.id)}
-                        className="absolute top-1 right-1 p-0.5 rounded-full bg-[#1C1C22] hover:bg-white text-zinc-300 hover:text-[#0A0A0B] transition-colors"
+                        className="absolute top-1 right-1 p-0.5 rounded-full bg-black/80 hover:bg-white text-zinc-200 hover:text-[#0A0A0B] transition-colors"
                         title="移除附件"
                       >
                         <X className="w-3 h-3" />
@@ -1792,9 +1874,9 @@ export const MainStage: React.FC<MainStageProps> = ({
                   );
                 })}
                 {pastingImage && (
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#0A0A0B] border border-dashed border-zinc-400 text-[11px] text-zinc-300">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0A0A0B] border border-dashed border-zinc-400 text-[11px] text-zinc-300">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    正在保存粘贴图片...
+                    正在处理文件...
                   </div>
                 )}
               </div>
@@ -1977,14 +2059,9 @@ export const MainStage: React.FC<MainStageProps> = ({
             className="max-w-[90vw] max-h-[88vh] flex flex-col rounded-2xl bg-[#121214] border-2 border-[#F4F4F5] comic-shadow overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-2.5 border-b border-[#2A2A2F] flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="text-xs font-extrabold text-white truncate">
-                  {lightboxImage.name}
-                </div>
-                <div className="text-[10px] font-mono text-zinc-400 truncate">
-                  {lightboxImage.path}
-                </div>
+            <div className="shrink-0 px-4 py-2.5 border-b border-[#2A2A2F] flex items-center justify-between gap-4">
+              <div className="min-w-0 text-xs font-extrabold text-white truncate">
+                {lightboxImage.name}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1993,13 +2070,6 @@ export const MainStage: React.FC<MainStageProps> = ({
                   className="px-2.5 py-1 rounded-lg comic-btn-primary text-[11px] font-extrabold"
                 >
                   系统预览打开
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRevealAttachment(lightboxImage.path)}
-                  className="px-2.5 py-1 rounded-lg comic-btn-outline text-[11px] font-bold"
-                >
-                  在访达中显示
                 </button>
                 <button
                   type="button"
@@ -2017,6 +2087,22 @@ export const MainStage: React.FC<MainStageProps> = ({
                 alt={lightboxImage.name}
                 className="max-w-full max-h-[75vh] object-contain rounded-lg"
               />
+            </div>
+            <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[#2A2A2F] px-4 py-2.5">
+              <span
+                className="min-w-0 select-text break-all font-mono text-xs text-zinc-300"
+                title={lightboxImage.path}
+              >
+                {lightboxImage.path}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onRevealAttachment(lightboxImage.path)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg comic-btn-outline px-2.5 py-1 text-[11px] font-bold"
+              >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                在访达中显示
+              </button>
             </div>
           </div>
         </div>

@@ -1,9 +1,9 @@
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { execFile } from 'child_process';
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron';
 import {
   AVATAR_SET_PREFIX,
   AvatarSet,
@@ -125,6 +125,69 @@ function inferMimeType(filePath: string): string {
   return 'image/png';
 }
 
+function unescapeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+export function parseMacClipboardFileBuffers(
+  filenamesPlistBuf?: Buffer | null,
+  fileUrlBuf?: Buffer | null,
+): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const pushPath = (rawPath: string) => {
+    const cleaned = rawPath.replace(/\0+$/g, '').trim();
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    results.push(cleaned);
+  };
+
+  if (filenamesPlistBuf && filenamesPlistBuf.length > 0) {
+    const text = filenamesPlistBuf.toString('utf8');
+    for (const match of text.matchAll(/<string>([\s\S]*?)<\/string>/g)) {
+      const decoded = unescapeXmlEntities(match[1]);
+      if (decoded.startsWith('/')) pushPath(decoded);
+    }
+  }
+
+  if (fileUrlBuf && fileUrlBuf.length > 0) {
+    const rawUrl = fileUrlBuf.toString('utf8').replace(/\0+$/g, '').trim();
+    if (rawUrl.startsWith('file://')) {
+      try {
+        pushPath(fileURLToPath(rawUrl));
+      } catch {
+        // ignore malformed file URL
+      }
+    }
+  }
+
+  return results;
+}
+
+function readNativeClipboardFilePaths(): string[] {
+  if (process.platform !== 'darwin') return [];
+  try {
+    const plistBuf = clipboard.readBuffer('NSFilenamesPboardType');
+    const urlBuf = clipboard.readBuffer('public.file-url');
+    return parseMacClipboardFileBuffers(plistBuf, urlBuf).filter((p) => {
+      try {
+        return fs.existsSync(p) && fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
 function buildAttachmentsFromPaths(filePaths: string[]): MessageAttachment[] {
   const result: MessageAttachment[] = [];
   for (const rawPath of filePaths) {
@@ -206,6 +269,13 @@ function createMainWindow(): void {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  // 防止把本地文件拖进窗口边缘时触发 Electron 默认页面跳转
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (/^file:\/\//i.test(url)) {
+      event.preventDefault();
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -651,6 +721,27 @@ function sendChatMessage(payload: SendMessagePayload, defaultRoleId?: string): S
   };
 }
 
+function applyDockIcon(skin: StudioSkin = 'standard'): void {
+  if (process.platform !== 'darwin' || !app.dock || typeof nativeImage?.createFromPath !== 'function') {
+    return;
+  }
+  const relPath = skin === 'edgy' ? 'avatars/app-icon-edgy.png' : 'avatars/retro/app-icon.png';
+  const candidates = [
+    path.join(__dirname, '../../dist', relPath),
+    path.join(__dirname, '../../public', relPath),
+  ];
+  const iconPath = candidates.find((p) => fs.existsSync(p));
+  if (!iconPath) return;
+  try {
+    const icon = nativeImage.createFromPath(iconPath);
+    if (icon && !icon.isEmpty()) {
+      app.dock.setIcon(icon);
+    }
+  } catch {
+    // ignore dock icon update errors
+  }
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('skills:pick', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
@@ -669,9 +760,13 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('preferences:get', () => store.getPreferences());
-  ipcMain.handle('preferences:set-skin', (_e, skin: StudioSkin, unlockCode?: string) =>
-    store.setSkin(skin, unlockCode),
-  );
+  ipcMain.handle('preferences:set-skin', (_e, skin: StudioSkin, unlockCode?: string) => {
+    const res = store.setSkin(skin, unlockCode);
+    if (res) {
+      applyDockIcon(res.preferences.skin ?? 'standard');
+    }
+    return res;
+  });
   ipcMain.handle('preferences:update', (_e, patch: Partial<StudioPreferences>) =>
     store.updatePreferences(patch),
   );
@@ -820,6 +915,39 @@ function registerIpcHandlers(): void {
     },
   );
 
+  ipcMain.on('clipboard:read-files', (event) => {
+    event.returnValue = readNativeClipboardFilePaths();
+  });
+
+  ipcMain.handle(
+    'attachments:save-clipboard-file',
+    async (
+      _e,
+      payload: { sceneId: string; name: string; mimeType?: string; base64: string },
+    ): Promise<MessageAttachment> => {
+      const safeSceneId = (payload.sceneId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rawName = (payload.name || '').trim() || `file-${Date.now()}`;
+      const safeBase = path.basename(rawName).replace(/[\\/:*?"<>|]/g, '_') || `file-${Date.now()}`;
+      const ext = path.extname(safeBase).toLowerCase();
+      const isImage = ALLOWED_IMAGE_EXTS.has(ext) || Boolean(payload.mimeType?.startsWith('image/'));
+      const attachDir = path.join(store.getDataDir(), 'attachments', safeSceneId);
+      fs.mkdirSync(attachDir, { recursive: true });
+      const uniqueName = `${Date.now()}-${crypto.randomUUID().slice(0, 6)}-${safeBase}`;
+      const fullPath = path.join(attachDir, uniqueName);
+      const cleanBase64 = payload.base64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(cleanBase64, 'base64');
+      fs.writeFileSync(fullPath, buf);
+      return {
+        id: crypto.randomUUID(),
+        kind: isImage ? 'image' : 'file',
+        name: safeBase,
+        path: fullPath,
+        mimeType: isImage ? payload.mimeType || inferMimeType(fullPath) : payload.mimeType,
+        size: buf.length,
+      };
+    },
+  );
+
   ipcMain.handle('attachments:import-paths', async (_e, filePaths: string[]) => {
     return buildAttachmentsFromPaths(Array.isArray(filePaths) ? filePaths : []);
   });
@@ -959,6 +1087,7 @@ app.whenReady().then(() => {
     }
   }
   store = new StudioStore(dataDir);
+  applyDockIcon(store.getPreferences().skin ?? 'standard');
   telegramBridge = new TelegramBridge({
     store,
     fetchImpl: (input, init) => net.fetch(input, init),

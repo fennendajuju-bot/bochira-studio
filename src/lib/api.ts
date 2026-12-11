@@ -616,6 +616,22 @@ function createMockAPI(): BochiraAPI {
       return '';
     },
 
+    readClipboardFiles() {
+      return [];
+    },
+
+    async saveClipboardFile(payload) {
+      const isImage = Boolean(payload.mimeType?.startsWith('image/'));
+      return {
+        id: uid('att'),
+        kind: isImage ? ('image' as const) : ('file' as const),
+        name: payload.name || `file-${Date.now()}`,
+        path: `/mock/attachments/${payload.name || 'file'}`,
+        mimeType: payload.mimeType,
+        previewUrl: isImage ? payload.base64 : undefined,
+      };
+    },
+
     async saveClipboardImage(payload) {
       return {
         id: uid('att'),

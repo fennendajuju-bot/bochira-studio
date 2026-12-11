@@ -1,7 +1,7 @@
-import { AVATAR_SET_PREFIX, STUDIO_SKINS, type StudioSkin } from '../../shared/types';
+import type { StudioSkin } from '../../shared/types';
 
 export function getWorkbenchLogoUrl(skin: StudioSkin): string {
-  return import.meta.env.BASE_URL + AVATAR_SET_PREFIX[STUDIO_SKINS[skin].avatarSet].slice(1) + 'logo.png';
+  return import.meta.env.BASE_URL + (skin === 'edgy' ? 'avatars/app-icon-edgy.png' : 'avatars/retro/app-icon.png');
 }
 
 export function WorkbenchLogo({ className, skin = 'standard' }: { className: string; skin?: StudioSkin }) {

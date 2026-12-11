@@ -58,13 +58,33 @@ const api: BochiraAPI = {
     ipcRenderer.invoke('workspace:create-subfolder', parentDir, folderName),
   pickFiles: (defaultPath?: string) => ipcRenderer.invoke('workspace:pick-files', defaultPath),
   pickImages: (defaultPath?: string) => ipcRenderer.invoke('workspace:pick-images', defaultPath),
-  getPathForFile: (file) => webUtils.getPathForFile(file),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+  readClipboardFiles: () => {
+    try {
+      const res = ipcRenderer.sendSync('clipboard:read-files');
+      return Array.isArray(res) ? res.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
+    } catch {
+      return [];
+    }
+  },
   saveClipboardImage: (payload: {
     sceneId: string;
     name?: string;
     mimeType: string;
     base64: string;
   }) => ipcRenderer.invoke('attachments:save-clipboard-image', payload),
+  saveClipboardFile: (payload: {
+    sceneId: string;
+    name: string;
+    mimeType?: string;
+    base64: string;
+  }) => ipcRenderer.invoke('attachments:save-clipboard-file', payload),
   importAttachmentPaths: (paths: string[]) =>
     ipcRenderer.invoke('attachments:import-paths', paths),
   getWorkspaceInfo: (workspacePath: string) =>

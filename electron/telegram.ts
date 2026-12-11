@@ -38,6 +38,22 @@ interface TelegramMessage {
 interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+interface TelegramCallbackQuery {
+  id: string;
+  message?: Pick<TelegramMessage, 'chat'> & { message_id: number };
+  data?: string;
+}
+
+interface InlineKeyboardButton {
+  text: string;
+  callback_data: string;
+}
+
+interface InlineKeyboardMarkup {
+  inline_keyboard: InlineKeyboardButton[][];
 }
 
 interface Connection {
@@ -55,6 +71,7 @@ interface PendingReport {
 }
 
 const API_ORIGIN = 'https://api.telegram.org';
+const PAGE_SIZE = 10;
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 const PAIRING_INSTRUCTIONS = '请在 BochiraStudio 桌面设置里生成配对码，再在这里发送 /pair 配对码。';
 const REPORT_ERROR = 'Telegram 汇报发送失败，稍后重试。';
@@ -62,13 +79,37 @@ const PHOTO_MIME_TYPES = new Map([
   ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png'], ['.webp', 'image/webp'],
 ]);
 const BINDING_REPLY = '✅ 已绑定为你的专属 BochiraStudio 远程通道！直接发文字或图片即可派活，发 /help 查看指令。';
+const BOT_COMMANDS = [
+  { command: 'new', description: '新建对话' },
+  { command: 'scenes', description: '切换场次（分页列表）' },
+  { command: 'projects', description: '查看项目组' },
+  { command: 'status', description: '查看当前进度' },
+  { command: 'stop', description: '全部喊卡' },
+  { command: 'menu', description: '打开快捷导航按钮' },
+  { command: 'help', description: '使用帮助' },
+];
+const NAVIGATION: InlineKeyboardMarkup = {
+  inline_keyboard: [
+    [
+      { text: '🆕 新对话', callback_data: 'nav:new' },
+      { text: '🔀 切换场次', callback_data: 'nav:scenes' },
+    ],
+    [
+      { text: '📁 项目组', callback_data: 'nav:projects' },
+      { text: '📊 当前进度', callback_data: 'nav:status' },
+      { text: '⏹ 全部喊卡', callback_data: 'nav:stop' },
+    ],
+  ],
+};
 const HELP = [
   '直接发文字或图片，默认交给 @总控导演。整轮结束后会在这里收到汇报。',
   '/new [项目名] 新建对话',
+  '/scenes 分页查看和切换场次',
   '/projects 查看项目组和当前场次',
   '/use <项目名或编号> 切换项目',
   '/status 查看场次进度',
-  '/stop 停止当前场次的任务',
+  '/stop 停止当前场次的全部任务',
+  '/menu 打开快捷导航',
 ].join('\n');
 
 class TelegramApiError extends Error {
@@ -93,6 +134,20 @@ function splitMessage(text: string): string[] {
   }
   if (chunk) chunks.push(chunk);
   return chunks;
+}
+
+function sceneLabel(text: string): string {
+  const characters = Array.from(text.replace(/\s+/g, ' ').trim());
+  return characters.length > 72 ? `${characters.slice(0, 71).join('')}…` : characters.join('');
+}
+
+function sceneKey(sceneId: string): string {
+  // Keep buttons tied to the scene even if the list is reordered or an imported ID is long.
+  return crypto.createHash('sha256').update(sceneId).digest('base64url');
+}
+
+function byRecentActivity(a: Scene, b: Scene): number {
+  return b.updatedAt - a.updatedAt;
 }
 
 export class TelegramBridge {
@@ -206,6 +261,7 @@ export class TelegramBridge {
     this.botUsername = bot.username;
     this.connected = true;
     this.lastError = undefined;
+    void this.request(connection, 'setMyCommands', { commands: BOT_COMMANDS }).catch(() => {});
   }
 
   private setConnectionError(connection: Connection, error: unknown): void {
@@ -232,18 +288,18 @@ export class TelegramBridge {
         const updates = await this.request<TelegramUpdate[]>(connection, 'getUpdates', {
           offset: this.offset,
           timeout: 25,
-          allowed_updates: ['message'],
+          allowed_updates: ['message', 'callback_query'],
         });
         signal.throwIfAborted();
         backoff = 1000;
         for (const update of updates) {
           this.offset = update.update_id + 1;
-          if (!update.message) continue;
           try {
-            await this.handleMessage(connection, update.message);
+            if (update.callback_query) await this.handleCallback(connection, update.callback_query);
+            else if (update.message) await this.handleMessage(connection, update.message);
           } catch {
             const { pairedChatId } = this.store.getTelegramConfig();
-            if (!signal.aborted && pairedChatId === String(update.message.chat.id)) {
+            if (!signal.aborted && update.message && pairedChatId === String(update.message.chat.id)) {
               await this.sendText(connection, pairedChatId, '处理这条消息失败，请稍后重试。').catch(() => {});
             }
           }
@@ -275,9 +331,14 @@ export class TelegramBridge {
     return data.result;
   }
 
-  private async sendText(connection: Connection, chatId: string, text: string): Promise<void> {
-    for (const chunk of splitMessage(text)) {
-      await this.request(connection, 'sendMessage', { chat_id: chatId, text: chunk });
+  private async sendText(connection: Connection, chatId: string, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<void> {
+    const chunks = splitMessage(text);
+    for (const [index, chunk] of chunks.entries()) {
+      await this.request(connection, 'sendMessage', {
+        chat_id: chatId,
+        text: chunk,
+        reply_markup: index === chunks.length - 1 ? replyMarkup : undefined,
+      });
     }
   }
 
@@ -289,7 +350,7 @@ export class TelegramBridge {
   private latestScene(projectId?: string): Scene | undefined {
     return this.store.listScenes()
       .filter((scene) => projectId === undefined || scene.projectId === projectId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      .sort(byRecentActivity)[0];
   }
 
   private createScene(projectId?: string): Scene {
@@ -309,7 +370,7 @@ export class TelegramBridge {
     const chatId = String(message.chat.id);
     const config = this.store.getTelegramConfig();
     if (!config.enabled || (config.pairedChatId && config.pairedChatId !== chatId)) return;
-    const reply = (text: string) => this.sendText(connection, chatId, text);
+    const reply = (text: string, markup?: InlineKeyboardMarkup) => this.sendText(connection, chatId, text, markup);
     const command = message.text?.trim().match(/^\/([a-z]+)(?:@([\w]+))?(?:\s+([\s\S]*))?$/i);
     if (command?.[2] && command[2].toLowerCase() !== this.botUsername?.toLowerCase()) return;
     const name = command?.[1].toLowerCase();
@@ -329,15 +390,15 @@ export class TelegramBridge {
       const label = user.username ? `@${user.username}` : [user.first_name, user.last_name].filter(Boolean).join(' ');
       this.store.setTelegramConfig({ ...config, pairedChatId: chatId, boundUserLabel: label || chatId });
       this.pairing = undefined;
-      await reply(BINDING_REPLY);
+      await reply(BINDING_REPLY, NAVIGATION);
       return;
     }
     if (!config.pairedChatId) {
-      if (name === 'start' || name === 'help') await reply(PAIRING_INSTRUCTIONS);
+      if (name === 'start' || name === 'help' || name === 'menu') await reply(PAIRING_INSTRUCTIONS, NAVIGATION);
       return;
     }
     if (name) {
-      await reply(this.handleCommand(name, argument));
+      await this.runCommand(connection, chatId, name, argument);
       return;
     }
 
@@ -357,12 +418,97 @@ export class TelegramBridge {
     void this.notifySceneIdle(scene.id);
   }
 
-  private handleCommand(command: string, argument: string): string {
-    const current = this.findActiveScene(this.store.getTelegramConfig().activeSceneId);
+  private async runCommand(connection: Connection, chatId: string, command: string, argument = ''): Promise<void> {
     switch (command) {
       case 'start':
       case 'help':
-        return HELP;
+        return this.sendText(connection, chatId, HELP, NAVIGATION);
+      case 'menu':
+        return this.sendText(connection, chatId, '请选择快捷操作。', NAVIGATION);
+      case 'scenes': {
+        const { text, reply_markup } = this.scenePage(1);
+        return this.sendText(connection, chatId, text, reply_markup);
+      }
+      default:
+        return this.sendText(connection, chatId, this.handleCommand(command, argument));
+    }
+  }
+
+  private scenePage(requestedPage: number): { text: string; reply_markup: InlineKeyboardMarkup } {
+    const scenes = this.store.listScenes().sort(byRecentActivity);
+    const { activeSceneId } = this.store.getTelegramConfig();
+    const current = scenes.find(({ id }) => id === activeSceneId) ?? scenes[0];
+    const projects = new Map(this.store.listProjects().map(({ id, name }) => [id, name]));
+    const pageCount = Math.max(1, Math.ceil(scenes.length / PAGE_SIZE));
+    const page = Math.min(requestedPage, pageCount);
+    const start = (page - 1) * PAGE_SIZE;
+    const visibleScenes = scenes.slice(start, start + PAGE_SIZE);
+    const currentLabel = current ? `「${sceneLabel(current.title)}」` : '无';
+    const lines = visibleScenes.map((scene, index) => {
+      const project = scene.projectId ? projects.get(scene.projectId) : undefined;
+      const mark = scene.id === current?.id ? ' ⭐ 当前' : '';
+      return `${index + 1}. ${sceneLabel(scene.title)} · ${sceneLabel(project ?? '未分类')}${mark}`;
+    });
+    const buttons = visibleScenes.map((scene, index) => ({
+      text: String(index + 1),
+      callback_data: `sc:sel:${page}:${sceneKey(scene.id)}`,
+    }));
+    const pagination: InlineKeyboardButton[] = [];
+    if (page > 1) pagination.push({ text: '⬅️ 上一页', callback_data: `sc:page:${page - 1}` });
+    pagination.push({ text: `第 ${page}/${pageCount} 页`, callback_data: 'sc:noop' });
+    if (page < pageCount) pagination.push({ text: '下一页 ➡️', callback_data: `sc:page:${page + 1}` });
+    return {
+      text: [`当前场次：${currentLabel}`, `第 ${page}/${pageCount} 页`, '', ...(lines.length ? lines : ['暂无场次'])].join('\n'),
+      reply_markup: { inline_keyboard: [buttons.slice(0, 5), buttons.slice(5), pagination].filter((row) => row.length) },
+    };
+  }
+
+  private async handleCallback(connection: Connection, query: TelegramCallbackQuery): Promise<void> {
+    const { message, data } = query;
+    const { enabled, pairedChatId } = this.store.getTelegramConfig();
+    if (!enabled || !pairedChatId || message?.chat.type !== 'private' || String(message.chat.id) !== pairedChatId) return;
+    connection.controller.signal.throwIfAborted();
+    const answer = (text?: string) => this.request(connection, 'answerCallbackQuery', {
+      callback_query_id: query.id,
+      text,
+    }).catch(() => {});
+    const shortcut = NAVIGATION.inline_keyboard.flat().find(({ callback_data }) => callback_data === data);
+    if (shortcut) {
+      await answer();
+      connection.controller.signal.throwIfAborted();
+      await this.runCommand(connection, pairedChatId, shortcut.callback_data.slice('nav:'.length));
+      return;
+    }
+
+    const page = data?.match(/^sc:page:([1-9]\d{0,8})$/);
+    const selection = data?.match(/^sc:sel:([1-9]\d{0,8}):([\w-]{43})$/);
+    const requestedPage = selection?.[1] ?? page?.[1];
+    if (!requestedPage) {
+      await answer();
+      return;
+    }
+    if (selection) {
+      const scene = this.store.listScenes().find(({ id }) => sceneKey(id) === selection[2]);
+      if (!scene) {
+        await answer('该场次已不存在。');
+        return;
+      }
+      this.setActiveScene(scene);
+      await answer(`已切换到：${sceneLabel(scene.title)}`);
+    } else {
+      await answer();
+    }
+    connection.controller.signal.throwIfAborted();
+    await this.request(connection, 'editMessageText', {
+      chat_id: pairedChatId,
+      message_id: message.message_id,
+      ...this.scenePage(Number(requestedPage)),
+    });
+  }
+
+  private handleCommand(command: string, argument: string): string {
+    const current = this.findActiveScene(this.store.getTelegramConfig().activeSceneId);
+    switch (command) {
       case 'projects': {
         const projects = this.store.listProjects();
         const listing = projects.map((project, index) => `${index + 1}. ${project.name}`).join('\n');

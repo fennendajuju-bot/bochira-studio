@@ -977,6 +977,9 @@ export const App: React.FC = () => {
                 await api.openInFinder(fullPath);
               }
             }}
+            onRevealWorkspaceFile={async (fullPath) => {
+              await api.openInFinder(fullPath);
+            }}
             onGetGitDiff={async (filePath) => {
               if (!activeScene?.workspacePath || typeof api.getGitDiff !== 'function') {
                 return '当前环境不支持查看 Git Diff。';

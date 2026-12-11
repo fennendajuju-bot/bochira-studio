@@ -412,10 +412,17 @@ export interface BochiraAPI {
   pickFiles: (defaultPath?: string) => Promise<string[]>;
   pickImages: (defaultPath?: string) => Promise<MessageAttachment[]>;
   getPathForFile: (file: File) => string;
+  readClipboardFiles?: () => string[];
   saveClipboardImage: (payload: {
     sceneId: string;
     name?: string;
     mimeType: string;
+    base64: string;
+  }) => Promise<MessageAttachment>;
+  saveClipboardFile?: (payload: {
+    sceneId: string;
+    name: string;
+    mimeType?: string;
     base64: string;
   }) => Promise<MessageAttachment>;
   importAttachmentPaths: (paths: string[]) => Promise<MessageAttachment[]>;

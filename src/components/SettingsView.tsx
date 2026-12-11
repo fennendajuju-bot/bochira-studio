@@ -162,7 +162,7 @@ function TelegramSettings({
             onClick={() => void save({ activeSceneId })}>使用桌面当前场次</button>
         )}
       </div>
-      <p className="text-xs text-zinc-300">/new 新建对话　/projects 查看项目　/use 切换项目　/status 查看进度　/stop 停止任务</p>
+      <p className="text-xs text-zinc-300">/menu 快捷导航　/scenes 分页切换场次　/help 查看全部指令</p>
     </section>
   );
 }

@@ -95,12 +95,17 @@ async function startFixture(t) {
       webContents = {
         send: (_event, payload) => events.push(payload),
         setWindowOpenHandler() {},
+        on() {},
       };
       isDestroyed() { return false; }
       loadFile() {}
       loadURL() {}
     },
-    ipcMain: { handle: (channel, handler) => calls.set(channel, handler) },
+    clipboard: { readBuffer: () => Buffer.alloc(0) },
+    ipcMain: {
+      handle: (channel, handler) => calls.set(channel, handler),
+      on: (channel, handler) => calls.set(channel, handler),
+    },
     protocol: {
       registerSchemesAsPrivileged() {},
       handle: (scheme, handler) => protocols.set(scheme, handler),
