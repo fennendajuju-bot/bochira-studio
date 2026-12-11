@@ -240,12 +240,17 @@ export function readLocalCodexModels(): CodexModelEntry[] {
             .filter(Boolean)
         : [];
       const priority = typeof obj.priority === 'number' ? obj.priority : 999;
+      const contextWindow =
+        typeof obj.context_window === 'number' && obj.context_window > 0
+          ? obj.context_window
+          : undefined;
 
       entries.push({
         slug,
         displayName,
         defaultReasoningLevel,
         supportedReasoningLevels,
+        contextWindow,
         priority,
       });
     }

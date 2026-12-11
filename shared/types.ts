@@ -208,6 +208,7 @@ export interface CodexModelEntry {
   displayName: string;
   defaultReasoningLevel?: string;
   supportedReasoningLevels: string[];
+  contextWindow?: number;
   priority?: number;
 }
 

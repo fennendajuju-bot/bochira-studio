@@ -301,3 +301,22 @@ export function formatEngineModel(engine?: EngineId, model?: string): string {
 export function getPresetKey(engine: EngineId, model: string): string {
   return `${engine}::${model || ''}`;
 }
+
+export function getModelContextWindow(
+  engine: EngineId,
+  model: string | undefined,
+  codexModels: CodexModelEntry[] = [],
+): number {
+  const trimmed = (model || '').trim().toLowerCase();
+  if (engine === 'agy') {
+    if (trimmed.includes('claude')) return 200_000;
+    return 1_000_000;
+  }
+  const baseSlug = trimmed.replace(/:(minimal|low|medium|high|xhigh|max|ultra)$/i, '');
+  const matched = codexModels.find((m) => m.slug.toLowerCase() === baseSlug);
+  if (matched?.contextWindow && matched.contextWindow > 0) {
+    return matched.contextWindow;
+  }
+  if (baseSlug.includes('astra') || baseSlug.includes('luna')) return 272_000;
+  return 500_000;
+}
